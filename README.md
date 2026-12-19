@@ -58,8 +58,10 @@ need to run the script again.
 - **Animations:** each ped uses its own walk style from the game (`animgrp.dat`). Idle, walk, run and sprint
   blend by speed, and getting killed plays the game's `KO_shot_front` death animation.
 - **Movement speed** is measured from the animations, so their feet don't slide.
-- **Behaviour:** they wander. They talk now and then when a player is close, cry out and run away when hurt,
-  and play their death animation when killed.
+- **Behaviour:** they wander and talk now and then when a player is close. They run when they're hurt, hear
+  gunfire or have a gun pointed at them, crying out as they go. Walk into one and it steps aside and says
+  something. Stand near one and it may turn to look at you. They're solid: you bump into them, and bullets
+  and melee hit them.
 - **Voices** come from the game's pedestrian speech (`SPC_GA`) and pain (`PAIN_A`) banks. Every ped type always
   gets the same voice, and the voice matches the ped's gender. See *Limits* for how that's decided.
 

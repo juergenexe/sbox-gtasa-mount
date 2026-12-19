@@ -45,6 +45,7 @@ public sealed class GtaPed : BaseNpc
 		}
 
 		if ( voice.IsValid() ) voice.Position = WorldPosition + Vector3.Up * EyeHeight;
+		CheckForThreats();
 
 		if ( !Dying && nextChatter && SomeoneNearby() )
 		{
@@ -113,21 +114,107 @@ public sealed class GtaPed : BaseNpc
 		}
 	}
 
+	// Fear: what scared the ped, how much (0-1) and when. It holds for a few seconds, then fades.
+	GameObject scaredOf;
+	float peakFear;
+	TimeSince sinceScared;
+	bool fleeing;
+	TimeSince sinceLooked = 0;
+	TimeSince sinceChecked;
+
+	float Fear => sinceScared < 6 ? peakFear : MathF.Max( 0, peakFear - (sinceScared - 6) * 0.15f );
+
+	void Scare( GameObject source, float amount )
+	{
+		if ( !source.IsValid() || source == GameObject ) return;
+		if ( amount >= Fear ) scaredOf = source;
+		peakFear = MathF.Max( Fear, amount );
+		sinceScared = 0;
+	}
+
 	protected override BaseSchedule SelectSchedule()
 	{
-		var threat = attacker;
+		if ( attacker.IsValid() ) Scare( attacker, 1 );
 		attacker = null;
-		if ( !threat.IsValid() ) return GetSchedule<WanderSchedule>();
 
-		var flee = GetSchedule<FleeSchedule>();
-		flee.Source = threat;
-		return flee;
+		if ( Senses?.Disturbance is { } heard ) Scare( heard.Source, 0.8f );
+		if ( PlayerAimingAtMe() is { } aimer ) Scare( aimer, 0.6f );
+
+		if ( Fear > 0 && scaredOf.IsValid() )
+		{
+			if ( !fleeing ) Say( PainSounds );
+			fleeing = true;
+
+			var flee = GetSchedule<FleeSchedule>();
+			flee.Source = scaredOf;
+			flee.PanicLevel = Fear;
+			return flee;
+		}
+
+		fleeing = false;
+		scaredOf = null;
+
+		// Walked into: step out of the way and say something about it.
+		if ( Senses?.GetPushingPlayer() is { } pusher && pusher.IsValid() )
+		{
+			Say( SpeechSounds );
+			var aside = GetSchedule<MoveAsideSchedule>();
+			aside.Blocker = pusher;
+			return aside;
+		}
+
+		// Now and then, turn to look at a player standing close by.
+		if ( sinceLooked > 10 && NearestPlayer( 250 ) is { } near && Random.Shared.Float() < 0.6f )
+		{
+			sinceLooked = 0;
+			var look = GetSchedule<LookAtSchedule>();
+			look.Target = near;
+			return look;
+		}
+
+		return GetSchedule<WanderSchedule>();
+	}
+
+	/// <summary>A gunshot, a gun pointed at them or a shove only changes what the ped does if it stops what it's doing.</summary>
+	void CheckForThreats()
+	{
+		if ( !Networking.IsHost || Dying || IsSeated || sinceChecked < 0.25f ) return;
+		sinceChecked = 0;
+
+		var threatened = Senses?.Disturbance is not null || PlayerAimingAtMe() is not null;
+		var pushed = Senses?.GetPushingPlayer().IsValid() ?? false;
+		if ( (threatened && !fleeing) || (pushed && !fleeing) ) EndCurrentSchedule();
+	}
+
+	GameObject NearestPlayer( float range ) => Scene.GetAllComponents<PlayerController>()
+		.Where( p => p.WorldPosition.Distance( WorldPosition ) < range )
+		.OrderBy( p => p.WorldPosition.Distance( WorldPosition ) )
+		.Select( p => p.GameObject ).FirstOrDefault();
+
+	/// <summary>A player within range holding a weapon whose aim passes close to this ped.</summary>
+	GameObject PlayerAimingAtMe()
+	{
+		var chest = WorldPosition + Vector3.Up * 48;
+		foreach ( var player in Scene.GetAllComponents<PlayerController>() )
+		{
+			var eye = player.EyePosition;
+			var toPed = chest - eye;
+			if ( toPed.Length > 1500 ) continue;
+			if ( player.GameObject.GetComponentInChildren<BaseCombatWeapon>() is null ) continue;
+
+			var forward = player.EyeAngles.Forward;
+			var along = Vector3.Dot( toPed, forward );
+			if ( along <= 0 ) continue;
+			if ( (toPed - forward * along).Length < 22 + along * 0.02f ) return player.GameObject;
+		}
+		return null;
 	}
 
 	protected override void OnDamaged( IDamageable.DamageEvent e )
 	{
 		attacker = e.Instigator;
 		Say( PainSounds );
+		fleeing = false;
 		EndCurrentSchedule();
 	}
 
@@ -171,13 +258,13 @@ internal sealed class PedPrefabLoader( string model, string title, bool female )
 			go.Tags.Add( "npc" );
 
 			// GTA peds have their origin at the pelvis: lift the model so its feet are on the ground.
-			var visual = new GameObject( go, true, "Model" ) { LocalPosition = Vector3.Up * -mdl.Bounds.Mins.z };
+			var visual = new GameObject( go, true, "Model" ) { LocalPosition = Vector3.Up * FootLift( mdl ) };
 			var renderer = visual.AddComponent<SkinnedModelRenderer>();
 			renderer.Model = mdl;
 			renderer.UseAnimGraph = true;
 
+			// A solid collider, so the ped can be bumped into, shot and hit. (Weapons skip anything tagged playercontroller.)
 			var hull = new GameObject( go, true, "Collider" );
-			hull.Tags.Add( "playercontroller" );
 			var capsule = hull.AddComponent<CapsuleCollider>();
 			capsule.Radius = 12;
 			capsule.Start = Vector3.Up * 12;
@@ -216,5 +303,41 @@ internal sealed class PedPrefabLoader( string model, string title, bool female )
 		return prefab = builder.Create();
 	}
 
+	/// <summary>
+	/// How far below the origin the feet are. The mesh is stored lying down and the skeleton stands it up, so measure
+	/// along the body (pelvis to head), not along the model's z.
+	/// </summary>
+	static float FootLift( Model mdl )
+	{
+		var up = Vector3.Up;
+		if ( mdl.Bones.HasBone( "head" ) && mdl.Bones.HasBone( "pelvis" ) )
+		{
+			var axis = mdl.GetBoneTransform( "head" ).Position - mdl.GetBoneTransform( "pelvis" ).Position;
+			if ( axis.Length > 1 ) up = axis.Normal;
+		}
+
+		var b = mdl.Bounds;
+		var lowest = float.MaxValue;
+		foreach ( var x in new[] { b.Mins.x, b.Maxs.x } )
+			foreach ( var y in new[] { b.Mins.y, b.Maxs.y } )
+				foreach ( var z in new[] { b.Mins.z, b.Maxs.z } )
+					lowest = MathF.Min( lowest, Vector3.Dot( new Vector3( x, y, z ), up ) );
+
+		return Math.Clamp( -lowest, 0, 80 );
+	}
+
 	protected override void Shutdown() => PrefabBuilder.Destroy( prefab );
+}
+
+/// <summary>Turn to look at someone for a moment.</summary>
+internal sealed class LookAtSchedule : BaseSchedule
+{
+	public GameObject Target { get; set; }
+
+	protected override void OnStart()
+	{
+		if ( !Target.IsValid() ) return;
+		AddTask( new Sandbox.Npcs.Tasks.LookAtTask( Target ) );
+		AddTask( new Sandbox.Npcs.Tasks.WaitTask( Random.Shared.Float( 1.5f, 3f ) ) );
+	}
 }

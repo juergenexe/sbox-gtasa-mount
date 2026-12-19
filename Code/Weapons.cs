@@ -47,6 +47,14 @@ public sealed class GtaWeapon : BaseCombatWeapon
 		ViewModel = root;
 	}
 
+	/// <summary>Gunfire is heard by NPCs, so peds run from it; a melee swing only carries a short way.</summary>
+	public override void PrimaryAttack()
+	{
+		base.PrimaryAttack();
+		var npcs = Scene.GetSystem<Sandbox.Npcs.NpcSystem>();
+		npcs?.EmitStimulus( Sandbox.Npcs.StimulusKinds.Gunshot, WorldPosition, GameObject.Root, radius: UsesAmmo ? 3000f : 300f, lifetime: 1.5f );
+	}
+
 	protected override void OnUpdate()
 	{
 		base.OnUpdate();
