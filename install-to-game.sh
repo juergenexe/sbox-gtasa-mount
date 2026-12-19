@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Copies the compiled mount into s&box's own mounts folder, laid out like the built-in mounts:
+#   <sbox>/mounts/GtaSa/package.local.gtasa.dll
+#   <sbox>/mounts/GtaSa/Assets/shaders/gtasa.shader_c
+#   <sbox>/mounts/GtaSa/Mounts/gtasa/
+#
+# Open the project in the s&box editor once first, so it compiles the code and the shader.
+# A Steam update or "verify files" will remove this again: run the script once more afterwards.
+#
+# Usage: ./install-to-game.sh [path to the s&box install]
+set -euo pipefail
+
+project="$(cd "$(dirname "$0")" && pwd)"
+sbox="${1:-}"
+
+if [[ -z "$sbox" ]]; then
+	for lib in "$HOME/.local/share/Steam" "$HOME/.steam/steam" /mnt/*/Steam /mnt/*/SteamLibrary; do
+		if [[ -x "$lib/steamapps/common/sbox/sbox" ]]; then sbox="$lib/steamapps/common/sbox"; break; fi
+	done
+fi
+[[ -n "$sbox" && -d "$sbox/mounts" ]] || { echo "Could not find s&box. Pass its folder as the first argument." >&2; exit 1; }
+
+dll="$(find "$project/.sbox" "$project/.bin" -name 'package.local.gtasa.dll' -printf '%T@ %p\n' 2>/dev/null | sort -nr | head -1 | cut -d' ' -f2-)"
+[[ -n "$dll" ]] || { echo "No compiled package.local.gtasa.dll yet. Open the project in the s&box editor once, then run this again." >&2; exit 1; }
+
+mapfile -t shaders < <(find "$project" -name 'gtasa*.shader_c' -not -path '*/mounts/*' 2>/dev/null)
+[[ ${#shaders[@]} -gt 0 ]] || echo "Warning: no compiled shader (gtasa.shader_c) found. Models may render with an error material." >&2
+
+target="$sbox/mounts/GtaSa"
+mkdir -p "$target/Assets/shaders" "$target/Mounts/gtasa"
+cp -f "$dll" "$target/"
+for s in "${shaders[@]}"; do cp -f "$s" "$target/Assets/shaders/"; done
+
+echo "Installed into $target"
+ls -la "$target" "$target/Assets/shaders"

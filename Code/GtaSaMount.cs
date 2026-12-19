@@ -1,0 +1,539 @@
+using System.Collections.Concurrent;
+using GtaSa.Formats;
+
+namespace GtaSa;
+
+/// <summary>
+/// Mounts an installed copy of Grand Theft Auto: San Andreas (PC, Steam): models, textures, ped skeletons
+/// and animations, NPC prefabs, sounds and voice lines, and the map as playable scenes.
+/// Nothing from the game is shipped with this project: everything is read from the user's own install
+/// when it is used.
+///
+///   mount://gtasa/vehicles/infernus.vmdl, peds/..., weapons/..., objects/&lt;ide&gt;/...
+///   mount://gtasa/peds/&lt;ped&gt;/skeleton.skel, peds/&lt;ped&gt;/npc.ag, peds/&lt;ped&gt;/anims/...
+///   mount://gtasa/anims/&lt;ifp&gt;/&lt;anim&gt;.anim       every game animation, on a reference ped
+///   mount://gtasa/sounds/&lt;package&gt;/bank_###/##.vsnd
+///   mount://gtasa/maps/san_andreas.scene, los_santos, san_fierro, las_venturas, countryside
+///   entities/npcs/gtasa_&lt;ped&gt;.prefab
+/// </summary>
+public sealed class GtaSaMount : BaseGameMount
+{
+	public const long AppId = 12120;
+	public const string MountIdent = "gtasa";
+
+	/// <summary>The ped whose skeleton the shared animation library is built on.</summary>
+	const string ReferencePed = "male01";
+
+	public override string Ident => MountIdent;
+	public override string Title => "Grand Theft Auto: San Andreas";
+	public override long? SteamAppId => AppId;
+
+	BaseFileSystem _fs;
+
+	/// <summary>Relative path (any case) to the path as the file system spells it.</summary>
+	readonly Dictionary<string, string> _files = new( StringComparer.OrdinalIgnoreCase );
+
+	/// <summary>File name (e.g. "infernus.dff", "vehicle.txd") to where its bytes live. First source wins.</summary>
+	readonly Dictionary<string, ContentRef> _content = new( StringComparer.OrdinalIgnoreCase );
+
+	readonly Dictionary<string, IdeFile.ModelDef> _models = new( StringComparer.OrdinalIgnoreCase );
+	readonly Dictionary<int, IdeFile.ModelDef> _modelsById = new();
+	readonly Dictionary<string, string> _txdParents = new( StringComparer.OrdinalIgnoreCase );
+	Dictionary<string, AnimGroupFile.Group> _animGroups = new( StringComparer.OrdinalIgnoreCase );
+
+	/// <summary>ifp name (e.g. "ped", "gangs") to its file.</summary>
+	readonly Dictionary<string, ContentRef> _ifpSources = new( StringComparer.OrdinalIgnoreCase );
+
+	readonly ConcurrentDictionary<string, Lazy<TxdFile>> _txds = new( StringComparer.OrdinalIgnoreCase );
+	readonly ConcurrentDictionary<string, Lazy<GtaTexture>> _textures = new( StringComparer.OrdinalIgnoreCase );
+	readonly ConcurrentDictionary<string, Lazy<Material>> _materials = new( StringComparer.OrdinalIgnoreCase );
+	readonly ConcurrentDictionary<string, Lazy<IfpFile>> _ifps = new( StringComparer.OrdinalIgnoreCase );
+	readonly ConcurrentDictionary<string, Lazy<PedRig>> _rigs = new( StringComparer.OrdinalIgnoreCase );
+	readonly ConcurrentDictionary<string, Lazy<PedMoves>> _moves = new( StringComparer.OrdinalIgnoreCase );
+	readonly Dictionary<string, PedMoves> _moveNames = new( StringComparer.OrdinalIgnoreCase );
+
+	Lazy<Dictionary<string, ColModel>> _collisions;
+	Lazy<List<RwVec3[]>> _water;
+
+	internal SfxArchive Sfx { get; private set; }
+	internal VoiceCasting Voices { get; private set; }
+
+	public static string ResourcePath( string relative, string extension ) => $"mount://{MountIdent}/{relative}{extension}";
+	public static string SkeletonPath( string ped ) => $"peds/{ped.ToLowerInvariant()}/skeleton";
+	public static string GraphPath( string ped ) => $"peds/{ped.ToLowerInvariant()}/npc";
+	public static string ClipPath( string ped, string ifp, string anim ) => $"peds/{ped}/anims/{ifp}/{anim}".ToLowerInvariant();
+	internal string SoundPath( SfxArchive.Sound s ) => $"sounds/{Sfx.Packages[s.Package].ToLowerInvariant()}/bank_{s.Bank:000}/{s.Index:00}";
+
+	protected override void Initialize( InitializeContext context )
+	{
+		if ( !context.IsAppInstalled( AppId ) )
+			return;
+
+		_fs = context.GetFileSystem( AppId );
+		if ( _fs is null )
+			return;
+
+		foreach ( var file in _fs.FindFile( "", "*", true ) )
+		{
+			var rel = file.Replace( '\\', '/' ).TrimStart( '/' );
+			_files.TryAdd( rel, rel );
+		}
+
+		IsInstalled = _files.ContainsKey( "models/gta3.img" );
+	}
+
+	protected override Task Mount( MountContext context )
+	{
+		IndexArchives();
+		IndexLooseFiles();
+		ReadItemDefinitions();
+		ReadAnimGroups();
+		ReadSounds();
+
+		_collisions = new( LoadCollisions );
+		_water = new( () => _files.TryGetValue( "data/water.dat", out var w ) ? WaterFile.Parse( ReadText( w ) ) : new() );
+		Voices = new VoiceCasting( this );
+
+		// MountContext is a ref struct, so it can't be captured by a lambda: collect first, then add.
+		var registered = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
+		var pending = new List<(ResourceType Type, string Path, ResourceLoader Loader)>();
+		void Add( ResourceType type, string path, ResourceLoader loader )
+		{
+			if ( registered.Add( $"{type}:{path}" ) ) pending.Add( (type, path, loader) );
+		}
+
+		RegisterModels( Add );
+		RegisterAnimationLibrary( Add );
+		RegisterSounds( Add );
+
+		foreach ( var map in MapSceneLoader.Maps )
+			Add( ResourceType.Scene, map.Path, new MapSceneLoader( map.Region ) );
+
+		foreach ( var (type, path, loader) in pending )
+			context.Add( type, path, loader );
+
+		Log.Info( $"[gtasa] Mounted {pending.Count} resources" );
+		IsMounted = true;
+		return Task.CompletedTask;
+	}
+
+	// ---------------------------------------------------------------- indexing
+
+	void IndexArchives()
+	{
+		// Same priority as the game: the main world archive first, then interiors, then the rest.
+		var order = new[] { "models/gta3.img", "models/gta_int.img", "models/player.img", "models/cutscene.img", "anim/anim.img" };
+		var archives = order.Where( _files.ContainsKey )
+			.Concat( _files.Keys.Where( f => f.EndsWith( ".img", StringComparison.OrdinalIgnoreCase ) && !order.Contains( f, StringComparer.OrdinalIgnoreCase ) ) )
+			.ToList();
+
+		foreach ( var path in archives )
+		{
+			var actual = _files[path];
+			ImgArchive img;
+			try
+			{
+				img = ImgArchive.TryOpen( System.IO.Path.GetFileNameWithoutExtension( path ).ToLowerInvariant(), () => _fs.OpenRead( actual ) );
+			}
+			catch ( Exception e )
+			{
+				Log.Warning( $"[gtasa] Skipping {path}: {e.Message}" );
+				continue;
+			}
+
+			if ( img is null ) continue;
+
+			var isAnim = path.StartsWith( "anim/", StringComparison.OrdinalIgnoreCase );
+			foreach ( var entry in img.Entries )
+			{
+				var source = new ContentRef( img, entry, null );
+				if ( entry.Name.EndsWith( ".ifp", StringComparison.OrdinalIgnoreCase ) )
+				{
+					if ( isAnim ) _ifpSources.TryAdd( System.IO.Path.GetFileNameWithoutExtension( entry.Name ), source );
+					continue;
+				}
+				_content.TryAdd( entry.Name, source );
+			}
+		}
+	}
+
+	void IndexLooseFiles()
+	{
+		foreach ( var (rel, actual) in _files )
+		{
+			var source = new ContentRef( null, default, actual );
+
+			if ( rel.StartsWith( "anim/", StringComparison.OrdinalIgnoreCase ) && rel.EndsWith( ".ifp", StringComparison.OrdinalIgnoreCase ) )
+			{
+				_ifpSources.TryAdd( System.IO.Path.GetFileNameWithoutExtension( rel ), source );
+				continue;
+			}
+
+			// models/generic/vehicle.txd, models/generic/*.dff, models/particle.txd, models/coll/*.col, ...
+			if ( !rel.StartsWith( "models/", StringComparison.OrdinalIgnoreCase ) ) continue;
+			var ext = System.IO.Path.GetExtension( rel ).ToLowerInvariant();
+			if ( ext is ".dff" or ".txd" or ".col" )
+				_content.TryAdd( System.IO.Path.GetFileName( rel ), source );
+		}
+	}
+
+	void ReadItemDefinitions()
+	{
+		foreach ( var (rel, actual) in _files )
+		{
+			if ( !rel.StartsWith( "data/", StringComparison.OrdinalIgnoreCase ) ) continue;
+			if ( !rel.EndsWith( ".ide", StringComparison.OrdinalIgnoreCase ) ) continue;
+
+			try
+			{
+				IdeFile.Parse( ReadText( actual ), System.IO.Path.GetFileNameWithoutExtension( rel ).ToLowerInvariant(), _models, _modelsById, _txdParents );
+			}
+			catch ( Exception e )
+			{
+				Log.Warning( $"[gtasa] Could not read {rel}: {e.Message}" );
+			}
+		}
+	}
+
+	void ReadAnimGroups()
+	{
+		if ( _files.TryGetValue( "data/animgrp.dat", out var path ) )
+			_animGroups = AnimGroupFile.Parse( ReadText( path ) );
+	}
+
+	void ReadSounds()
+	{
+		if ( !_files.TryGetValue( "audio/config/pakfiles.dat", out var paks ) ) return;
+		if ( !_files.TryGetValue( "audio/config/banklkup.dat", out var lookup ) ) return;
+
+		try
+		{
+			Sfx = SfxArchive.Read( _fs.ReadAllBytes( paks ).ToArray(), _fs.ReadAllBytes( lookup ).ToArray(), name =>
+				_files.TryGetValue( $"audio/sfx/{name}", out var actual ) ? () => _fs.OpenRead( actual ) : null );
+		}
+		catch ( Exception e )
+		{
+			Log.Warning( $"[gtasa] Could not read the sound banks: {e.Message}" );
+		}
+	}
+
+	string ReadText( string actualPath ) => System.Text.Encoding.ASCII.GetString( _fs.ReadAllBytes( actualPath ).ToArray() );
+
+	// ---------------------------------------------------------------- registration
+
+	void RegisterModels( Action<ResourceType, string, ResourceLoader> add )
+	{
+		foreach ( var (fileName, source) in _content )
+		{
+			if ( !fileName.EndsWith( ".dff", StringComparison.OrdinalIgnoreCase ) ) continue;
+
+			var model = System.IO.Path.GetFileNameWithoutExtension( fileName ).ToLowerInvariant();
+			_models.TryGetValue( model, out var def );
+
+			var path = def is null ? $"{source.Archive?.Name ?? "generic"}/{model}"
+				: def.Kind == "objects" ? $"objects/{def.Source}/{model}"
+				: $"{def.Kind}/{model}";
+
+			add( ResourceType.Model, path, new GtaModelLoader( source, def?.Txd ?? model, def ) );
+
+			if ( def?.Kind == "peds" ) RegisterPed( add, model, def );
+		}
+	}
+
+	void RegisterPed( Action<ResourceType, string, ResourceLoader> add, string model, IdeFile.ModelDef def )
+	{
+		var moves = MoveNames( def );
+		_moveNames[model] = moves;
+
+		add( ResourceType.AnimationSkeleton, SkeletonPath( model ), new PedSkeletonLoader( model ) );
+
+		foreach ( var (ifp, anim) in new[] { moves.Idle, moves.Walk, moves.Run, moves.Sprint, ("ped", PedGraphLoader.DeathAnim) } )
+		{
+			var loop = anim != PedGraphLoader.DeathAnim;
+			add( ResourceType.AnimationClip, ClipPath( model, ifp, anim ), new PedClipLoader( model, ifp, anim, loop ) );
+		}
+
+		add( ResourceType.AnimationGraph, GraphPath( model ), new PedGraphLoader( model ) );
+
+		var female = IsFemale( model, def );
+		var title = $"{model} ({def.PedType?.ToLowerInvariant() ?? "ped"})";
+		var prefab = new PedPrefabLoader( model, title, female );
+		prefab.Tags.Add( "npc" );
+		add( ResourceType.PrefabFile, $"entities/npcs/gtasa_{model}.prefab", prefab );
+	}
+
+	/// <summary>Every animation the game has, sampled onto the reference ped (bone names are shared by all peds).</summary>
+	void RegisterAnimationLibrary( Action<ResourceType, string, ResourceLoader> add )
+	{
+		if ( !_models.TryGetValue( ReferencePed, out var reference ) || reference.Kind != "peds" ) return;
+
+		foreach ( var ifpName in _ifpSources.Keys.ToList() )
+		{
+			var ifp = GetIfp( ifpName );
+			if ( ifp is null ) continue;
+
+			foreach ( var anim in ifp.Animations )
+				add( ResourceType.AnimationClip, $"anims/{ifpName}/{anim.Name}".ToLowerInvariant(), new PedClipLoader( ReferencePed, ifpName, anim.Name, true ) );
+		}
+	}
+
+	void RegisterSounds( Action<ResourceType, string, ResourceLoader> add )
+	{
+		if ( Sfx is null ) return;
+		foreach ( var bank in Sfx.Banks )
+			foreach ( var sound in bank.Sounds )
+				add( ResourceType.Sound, SoundPath( sound ), new SfxSoundLoader( sound ) );
+	}
+
+	static bool IsFemale( string model, IdeFile.ModelDef def )
+	{
+		var type = def.PedType?.ToUpperInvariant();
+		if ( type is "CIVFEMALE" or "PROSTITUTE" ) return true;
+		if ( type is "CIVMALE" ) return false;
+		// Civilian model names spell out ethnicity, then gender: bfori, wfyst, hfyri, ...
+		var m = model.ToLowerInvariant();
+		return m.Length >= 3 && "bwhoav".Contains( m[0] ) && m[1] == 'f' && char.IsLetter( m[2] );
+	}
+
+	/// <summary>Idle / walk / run / sprint clip names for a ped from its anim group, checked against the files.</summary>
+	PedMoves MoveNames( IdeFile.ModelDef def )
+	{
+		(string, string) Pick( AnimGroupFile.Group group, string name, string fallback )
+		{
+			if ( group is not null && name is not null && GetIfp( group.Ifp )?.Find( name ) is not null )
+				return (group.Ifp.ToLowerInvariant(), name);
+			return ("ped", fallback);
+		}
+
+		AnimGroupFile.Group g = null;
+		if ( def.AnimGroup is not null ) _animGroups.TryGetValue( def.AnimGroup, out g );
+
+		return new PedMoves(
+			Pick( g, g?.Idle, "IDLE_stance" ),
+			Pick( g, g?.Walk, "WALK_civi" ),
+			Pick( g, g?.Run, "run_civi" ),
+			Pick( g, g?.Sprint, "sprint_civi" ),
+			0, 0, 0 );
+	}
+
+	// ---------------------------------------------------------------- content access used by the loaders
+
+	internal bool TryGetContent( string fileName, out ContentRef source ) => _content.TryGetValue( fileName, out source );
+
+	internal byte[] Read( ContentRef source )
+	{
+		if ( source.Archive is not null ) return source.Archive.Read( source.Entry );
+		return _fs.ReadAllBytes( source.LoosePath ).ToArray();
+	}
+
+	internal IfpFile GetIfp( string name ) => _ifps.GetOrAdd( name, n => new Lazy<IfpFile>( () =>
+	{
+		if ( !_ifpSources.TryGetValue( n, out var source ) ) return null;
+		try { return IfpFile.Parse( Read( source ) ); }
+		catch ( Exception e )
+		{
+			Log.Warning( $"[gtasa] Bad ifp {n}: {e.Message}" );
+			return null;
+		}
+	} ) ).Value;
+
+	internal PedRig GetRig( string model ) => _rigs.GetOrAdd( model, m => new Lazy<PedRig>( () =>
+	{
+		if ( !_content.TryGetValue( $"{m}.dff", out var source ) ) return null;
+		try { return PedRig.From( DffFile.Parse( Read( source ) ) ); }
+		catch ( Exception e )
+		{
+			Log.Warning( $"[gtasa] No skeleton for {m}: {e.Message}" );
+			return null;
+		}
+	} ) ).Value;
+
+	/// <summary>A ped's locomotion clips with their measured ground speeds (inches per second).</summary>
+	internal PedMoves MovesFor( string model ) => _moves.GetOrAdd( model, m => new Lazy<PedMoves>( () =>
+	{
+		var names = _moveNames.TryGetValue( m, out var n ) ? n
+			: new PedMoves( ("ped", "IDLE_stance"), ("ped", "WALK_civi"), ("ped", "run_civi"), ("ped", "sprint_civi"), 0, 0, 0 );
+
+		float Speed( (string Ifp, string Anim) a, float fallback )
+		{
+			var anim = GetIfp( a.Ifp )?.Find( a.Anim );
+			var s = anim is null ? 0 : AnimSampler.GroundSpeed( anim );
+			return s > 5 ? s : fallback;
+		}
+
+		var walk = Speed( names.Walk, 55 );
+		var run = MathF.Max( Speed( names.Run, 150 ), walk + 20 );
+		var sprint = MathF.Max( Speed( names.Sprint, 230 ), run + 20 );
+		return names with { WalkSpeed = walk, RunSpeed = run, SprintSpeed = sprint };
+	} ) ).Value;
+
+	internal TxdFile GetTxd( string name )
+	{
+		if ( string.IsNullOrEmpty( name ) ) return null;
+
+		return _txds.GetOrAdd( name, n => new Lazy<TxdFile>( () =>
+		{
+			if ( !_content.TryGetValue( $"{n}.txd", out var src ) ) return null;
+			try { return TxdFile.Parse( Read( src ) ); }
+			catch ( Exception e )
+			{
+				Log.Warning( $"[gtasa] Bad txd {n}: {e.Message}" );
+				return null;
+			}
+		} ) ).Value;
+	}
+
+	/// <summary>
+	/// Find a texture by walking the txd, its "txdp" parents, then the shared fallbacks the game uses.
+	/// </summary>
+	internal GtaTexture FindTexture( string txd, string texture, bool vehicle )
+	{
+		if ( string.IsNullOrEmpty( texture ) ) return null;
+
+		var chain = new List<string>();
+		for ( var t = txd; t is not null && chain.Count < 8 && !chain.Contains( t, StringComparer.OrdinalIgnoreCase ); _txdParents.TryGetValue( t, out t ) )
+			chain.Add( t );
+		if ( vehicle ) chain.Add( "vehicle" );
+
+		foreach ( var name in chain )
+		{
+			var tex = GetTxd( name )?.Find( texture );
+			if ( tex is null ) continue;
+
+			return _textures.GetOrAdd( $"{name}/{tex.Name}", _ => new Lazy<GtaTexture>( () => GtaTexture.Create( tex ) ) ).Value;
+		}
+
+		return null;
+	}
+
+	internal Material GetMaterial( string key, Func<Material> create )
+		=> _materials.GetOrAdd( key, _ => new Lazy<Material>( create ) ).Value;
+
+	internal ColModel GetCollision( string model ) =>
+		_collisions.Value.TryGetValue( model, out var col ) && !col.IsEmpty ? col : null;
+
+	Dictionary<string, ColModel> LoadCollisions()
+	{
+		var result = new Dictionary<string, ColModel>( StringComparer.OrdinalIgnoreCase );
+		foreach ( var (name, source) in _content )
+		{
+			if ( !name.EndsWith( ".col", StringComparison.OrdinalIgnoreCase ) ) continue;
+			try
+			{
+				foreach ( var col in ColModel.ReadAll( Read( source ) ) )
+					result.TryAdd( col.Name, col );
+			}
+			catch ( Exception e )
+			{
+				Log.Warning( $"[gtasa] Bad collision file {name}: {e.Message}" );
+			}
+		}
+		return result;
+	}
+
+	internal List<RwVec3[]> WaterPolygons() => _water.Value;
+
+	/// <summary>
+	/// Every placed object outside interiors, with its definition. Low-detail stand-ins are left out.
+	/// <paramref name="region"/> is a folder under data/maps (la, sf, vegas, country), or null for all.
+	/// </summary>
+	internal List<(IplInstance Inst, IdeFile.ModelDef Def)> Placements( string region )
+	{
+		// Text placement files, by area name (e.g. "lae"), with their region.
+		var texts = new Dictionary<string, (string Region, List<IplInstance> Insts)>( StringComparer.OrdinalIgnoreCase );
+		foreach ( var (rel, actual) in _files )
+		{
+			if ( !rel.StartsWith( "data/maps/", StringComparison.OrdinalIgnoreCase ) ) continue;
+			if ( !rel.EndsWith( ".ipl", StringComparison.OrdinalIgnoreCase ) ) continue;
+
+			var parts = rel.Split( '/' );
+			var fileRegion = parts.Length > 3 ? parts[2].ToLowerInvariant() : "generic";
+			texts[System.IO.Path.GetFileNameWithoutExtension( rel )] = (fileRegion, IplFile.ParseText( ReadText( actual ) ));
+		}
+
+		// Binary stream files inside the archives belong to the text file named before "_stream".
+		var streams = new List<(string Area, List<IplInstance> Insts)>();
+		foreach ( var (name, source) in _content )
+		{
+			if ( !name.EndsWith( ".ipl", StringComparison.OrdinalIgnoreCase ) ) continue;
+			var stem = System.IO.Path.GetFileNameWithoutExtension( name );
+			var cut = stem.IndexOf( "_stream", StringComparison.OrdinalIgnoreCase );
+			if ( cut <= 0 ) continue;
+			streams.Add( (stem[..cut], IplFile.ParseBinary( Read( source ) )) );
+		}
+
+		// An instance is a LOD when another instance points at it.
+		var lods = new HashSet<(string, int)>();
+		foreach ( var (area, (_, insts)) in texts )
+			foreach ( var i in insts ) if ( i.Lod >= 0 ) lods.Add( (area.ToLowerInvariant(), i.Lod) );
+		foreach ( var (area, insts) in streams )
+			foreach ( var i in insts ) if ( i.Lod >= 0 ) lods.Add( (area.ToLowerInvariant(), i.Lod) );
+
+		var result = new List<(IplInstance, IdeFile.ModelDef)>();
+
+		void Take( IplInstance inst, string fileRegion )
+		{
+			if ( region is not null && fileRegion != region ) return;
+			if ( inst.Interior != 0 && inst.Interior != 13 ) return;
+
+			IdeFile.ModelDef def = null;
+			if ( inst.Model is not null ) _models.TryGetValue( inst.Model, out def );
+			if ( def is null ) _modelsById.TryGetValue( inst.Id, out def );
+			if ( def is null || def.Model.StartsWith( "lod", StringComparison.OrdinalIgnoreCase ) ) return;
+
+			result.Add( (inst, def) );
+		}
+
+		foreach ( var (area, (fileRegion, insts)) in texts )
+		{
+			var key = area.ToLowerInvariant();
+			for ( var i = 0; i < insts.Count; i++ )
+				if ( !lods.Contains( (key, i) ) ) Take( insts[i], fileRegion );
+		}
+
+		foreach ( var (area, insts) in streams )
+		{
+			var fileRegion = texts.TryGetValue( area, out var t ) ? t.Region : "generic";
+			foreach ( var inst in insts ) Take( inst, fileRegion );
+		}
+
+		return result;
+	}
+}
+
+/// <summary>Where a file's bytes live: an entry in an .img archive or a loose file on disk.</summary>
+internal readonly record struct ContentRef( ImgArchive Archive, ImgArchive.Entry Entry, string LoosePath );
+
+/// <summary>A decoded texture plus what its alpha channel looks like, which decides the blend mode.</summary>
+internal sealed class GtaTexture
+{
+	public Texture Texture;
+	public AlphaKind Alpha;
+
+	public enum AlphaKind { Opaque, Cutout, Blended }
+
+	public static GtaTexture Create( TxdTexture tex )
+	{
+		var rgba = tex.DecodeRgba();
+
+		int transparent = 0, soft = 0;
+		for ( var i = 3; i < rgba.Length; i += 4 )
+		{
+			var a = rgba[i];
+			if ( a == 255 ) continue;
+			transparent++;
+			if ( a > 8 && a < 247 ) soft++;
+		}
+
+		var kind = transparent == 0 ? AlphaKind.Opaque
+			: soft > transparent / 4 ? AlphaKind.Blended
+			: AlphaKind.Cutout;
+
+		var texture = Texture.Create( tex.Width, tex.Height )
+			.WithData( rgba )
+			.WithMips()
+			.Finish();
+
+		return new GtaTexture { Texture = texture, Alpha = kind };
+	}
+}

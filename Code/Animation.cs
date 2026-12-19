@@ -1,0 +1,254 @@
+using GtaSa.Formats;
+using Sandbox.Animation;
+
+namespace GtaSa;
+
+/// <summary>
+/// A ped's skeleton from its .dff: the HAnim bones in skinning order with bind transforms.
+/// Bones are named from their HAnim id, so every ped (and every animation) agrees on the names.
+/// </summary>
+internal sealed class PedRig
+{
+	public sealed record Bone( string Name, int Id, int Parent, RwQuat LocalRotation, RwVec3 LocalPosition, RwQuat WorldRotation, RwVec3 WorldPosition );
+
+	public List<Bone> Bones { get; } = new();
+
+	public int IndexOfId( int id ) => Bones.FindIndex( b => b.Id == id );
+
+	/// <summary>San Andreas ped bone ids.</summary>
+	static readonly Dictionary<int, string> Names = new()
+	{
+		[0] = "root", [1] = "pelvis_root", [2] = "pelvis", [3] = "spine", [4] = "spine_upper", [5] = "neck",
+		[6] = "head_upper", [7] = "head_brow", [8] = "head",
+		[21] = "r_clavicle", [22] = "r_upperarm", [23] = "r_forearm", [24] = "r_hand", [25] = "r_fingers", [26] = "r_finger01",
+		[31] = "l_clavicle", [32] = "l_upperarm", [33] = "l_forearm", [34] = "l_hand", [35] = "l_fingers", [36] = "l_finger01",
+		[41] = "l_thigh", [42] = "l_calf", [43] = "l_foot", [44] = "l_toe",
+		[51] = "r_thigh", [52] = "r_calf", [53] = "r_foot", [54] = "r_toe",
+		[201] = "belly", [301] = "r_breast", [302] = "l_breast",
+	};
+
+	public static PedRig From( DffFile dff )
+	{
+		var frames = dff.SkinBoneFrames();
+		if ( frames.Count == 0 ) return null;
+
+		var rig = new PedRig();
+		var used = new HashSet<string>();
+
+		for ( var i = 0; i < frames.Count; i++ )
+		{
+			var frame = dff.Frames[frames[i]];
+
+			// Parent bone: walk up the frame tree to the nearest frame that is also a bone.
+			var parent = -1;
+			for ( var p = frame.Parent; p >= 0 && p < dff.Frames.Count; p = dff.Frames[p].Parent )
+			{
+				parent = frames.IndexOf( p );
+				if ( parent >= 0 ) break;
+			}
+
+			var worldRot = RwQuat.FromMatrix( frame.World );
+			var worldPos = frame.World.Pos;
+			RwQuat localRot;
+			RwVec3 localPos;
+			if ( parent >= 0 )
+			{
+				var pb = rig.Bones[parent];
+				var inv = pb.WorldRotation.Conjugate;
+				localRot = (inv * worldRot).Normalized();
+				localPos = inv.Rotate( worldPos - pb.WorldPosition );
+			}
+			else
+			{
+				localRot = worldRot;
+				localPos = worldPos;
+			}
+
+			var name = Names.TryGetValue( frame.BoneId, out var known ) ? known : $"bone_{frame.BoneId}";
+			if ( !used.Add( name ) ) name = $"{name}_{i}";
+
+			rig.Bones.Add( new Bone( name, frame.BoneId, parent, localRot, localPos, worldRot, worldPos ) );
+		}
+
+		return rig;
+	}
+}
+
+/// <summary>Turns one .ifp animation into local bone transforms for a rig.</summary>
+internal static class AnimSampler
+{
+	public const float FrameRate = 30f;
+
+	/// <summary>Horizontal root speed of an animation in inches per second (walk and run cycles move forward).</summary>
+	public static float GroundSpeed( IfpAnimation anim )
+	{
+		var root = anim.Tracks.FirstOrDefault( t => t.HasTranslation );
+		var duration = anim.Duration;
+		if ( root is null || duration <= 0 ) return 0;
+
+		var a = root.Keys[0].Translation.Value;
+		var b = root.Keys[^1].Translation.Value;
+		var d = new RwVec3( b.X - a.X, b.Y - a.Y, 0 );
+		return d.Length / duration * GtaConvert.Scale;
+	}
+
+	/// <summary>
+	/// Sample every frame. The file's rotation convention is checked against the bind pose and flipped if needed,
+	/// and forward drift of the root is removed so walk cycles stay in place (the NPC moves itself).
+	/// </summary>
+	public static List<Transform[]> Sample( PedRig rig, IfpAnimation anim )
+	{
+		var tracks = new IfpTrack[rig.Bones.Count];
+		foreach ( var track in anim.Tracks )
+		{
+			var index = track.BoneId >= 0 ? rig.IndexOfId( track.BoneId ) : -1;
+			if ( index < 0 ) index = rig.Bones.FindIndex( b => b.Name.Equals( track.Name, StringComparison.OrdinalIgnoreCase ) );
+			if ( index >= 0 ) tracks[index] ??= track;
+		}
+
+		var conjugate = UsesConjugate( rig, tracks );
+
+		var rootIndex = Array.FindIndex( tracks, t => t is not null && t.HasTranslation );
+		var duration = anim.Duration;
+		RwVec3 driftTotal = default;
+		if ( rootIndex >= 0 && duration > 0 )
+		{
+			var first = tracks[rootIndex].Keys[0].Translation.Value;
+			var last = tracks[rootIndex].Keys[^1].Translation.Value;
+			driftTotal = new RwVec3( last.X - first.X, last.Y - first.Y, 0 );
+		}
+
+		var count = Math.Max( 2, (int)MathF.Ceiling( duration * FrameRate ) + 1 );
+		var frames = new List<Transform[]>( count );
+
+		for ( var f = 0; f < count; f++ )
+		{
+			var time = MathF.Min( f / FrameRate, duration );
+			var locals = new Transform[rig.Bones.Count];
+
+			for ( var b = 0; b < rig.Bones.Count; b++ )
+			{
+				var bone = rig.Bones[b];
+				var rotation = bone.LocalRotation;
+				var position = bone.LocalPosition;
+
+				if ( tracks[b] is { } track )
+				{
+					var (r, t) = track.Sample( time );
+					rotation = (conjugate ? r.Conjugate : r).Normalized();
+					if ( t is { } tp )
+					{
+						position = tp;
+						if ( b == rootIndex && duration > 0 )
+							position -= driftTotal * (time / duration);
+					}
+				}
+
+				locals[b] = GtaConvert.Transform( position, rotation );
+			}
+
+			frames.Add( locals );
+		}
+
+		return frames;
+	}
+
+	/// <summary>
+	/// Whether this file's quaternions are the inverse of what our matrix maths produces. Most bones of any
+	/// animation sit close to the bind pose on the first frame, so whichever reading is closer wins.
+	/// </summary>
+	static bool UsesConjugate( PedRig rig, IfpTrack[] tracks )
+	{
+		float direct = 0, inverse = 0;
+		for ( var b = 0; b < tracks.Length; b++ )
+		{
+			if ( tracks[b] is not { Keys.Length: > 0 } track ) continue;
+			var q = track.Keys[0].Rotation;
+			var bind = rig.Bones[b].LocalRotation;
+			direct += RwQuat.Angle( bind, q );
+			inverse += RwQuat.Angle( bind, q.Conjugate );
+		}
+		return inverse < direct;
+	}
+}
+
+/// <summary>A ped's bind skeleton as an s&amp;box skeleton resource.</summary>
+internal sealed class PedSkeletonLoader( string model ) : ResourceLoader<GtaSaMount>
+{
+	protected override object Load()
+	{
+		var rig = Host.GetRig( model );
+		if ( rig is null ) return null;
+
+		var builder = Skeleton.Builder;
+		foreach ( var bone in rig.Bones )
+			builder.AddBone( bone.Name, GtaConvert.Transform( bone.LocalPosition, bone.LocalRotation ), bone.Parent < 0 ? null : rig.Bones[bone.Parent].Name );
+
+		return builder.Create( Path );
+	}
+}
+
+/// <summary>One .ifp animation sampled onto a ped's skeleton.</summary>
+internal sealed class PedClipLoader( string model, string ifp, string anim, bool looping ) : ResourceLoader<GtaSaMount>
+{
+	protected override object Load()
+	{
+		var rig = Host.GetRig( model );
+		var animation = Host.GetIfp( ifp )?.Find( anim );
+		if ( rig is null || animation is null ) return null;
+
+		var skeleton = Skeleton.Load( GtaSaMount.ResourcePath( GtaSaMount.SkeletonPath( model ), ".skel" ) );
+		if ( !skeleton.IsValid() ) return null;
+
+		var builder = Clip.Builder;
+		builder.FrameRate = AnimSampler.FrameRate;
+		builder.Skeleton = skeleton;
+		foreach ( var frame in AnimSampler.Sample( rig, animation ) )
+			builder.AddFrame( frame );
+
+		return builder.Create( Path );
+	}
+}
+
+/// <summary>
+/// The NPC animation graph for one ped: idle / walk / run / sprint blended by speed using the ped's own
+/// walk style from animgrp.dat, plus a death animation.
+/// </summary>
+internal sealed class PedGraphLoader( string model ) : ResourceLoader<GtaSaMount>
+{
+	public const string Speed = "speed";
+	public const string Dying = "dying";
+	public const string DeathAnim = "KO_shot_front";
+	public const float DeathSeconds = 1.6f;
+
+	protected override object Load()
+	{
+		var skeleton = Skeleton.Load( GtaSaMount.ResourcePath( GtaSaMount.SkeletonPath( model ), ".skel" ) );
+		if ( !skeleton.IsValid() ) return null;
+
+		var moves = Host.MovesFor( model );
+		var builder = new GraphBuilder().WithSkeleton( skeleton );
+
+		GraphBuilder.Node ClipNode( (string Ifp, string Anim) a, bool loop ) => builder.Clip(
+			Clip.Load( GtaSaMount.ResourcePath( GtaSaMount.ClipPath( model, a.Ifp, a.Anim ), ".anim" ) ),
+			new() { Looping = loop, SampleRootMotion = false } );
+
+		var speed = builder.FloatParameter( Speed );
+		var dying = builder.BoolParameter( Dying );
+
+		var locomotion = builder.BlendSpace( speed )
+			.Add( 0, ClipNode( moves.Idle, true ) )
+			.Add( moves.WalkSpeed, ClipNode( moves.Walk, true ) )
+			.Add( moves.RunSpeed, ClipNode( moves.Run, true ) )
+			.Add( moves.SprintSpeed, ClipNode( moves.Sprint, true ) );
+
+		return builder.Create( builder.Selector()
+			.Add( ClipNode( ("ped", DeathAnim), false ), dying )
+			.Add( locomotion, builder.Constant( true ) ), Path );
+	}
+}
+
+/// <summary>The four locomotion clips a ped uses and how fast each one moves.</summary>
+internal sealed record PedMoves(
+	(string Ifp, string Anim) Idle, (string Ifp, string Anim) Walk, (string Ifp, string Anim) Run, (string Ifp, string Anim) Sprint,
+	float WalkSpeed, float RunSpeed, float SprintSpeed );

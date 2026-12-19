@@ -1,0 +1,14 @@
+.sbox/
+.bin/
+*.cll
+obj/
+bin/
+*.csproj
+*.sln
+.vs/
+.idea/
+*.shader_c
+*_c
+.vscode/
+*.slnx
+Code/Properties/
