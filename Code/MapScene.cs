@@ -204,7 +204,7 @@ internal sealed class MapBuilder( GtaSaMount host, string resourcePath, string r
 		if ( chunk.CollisionIndices.Count > 0 )
 		{
 			var physics = Model.Builder.WithName( $"{resourcePath}/{name}_collision" );
-			physics.AddTraceMesh( chunk.CollisionVertices, chunk.CollisionIndices );
+			physics.AddCollisionMesh( chunk.CollisionVertices, chunk.CollisionIndices );
 			var collider = go.AddComponent<ModelCollider>();
 			collider.Model = physics.Create();
 			collider.Static = true;

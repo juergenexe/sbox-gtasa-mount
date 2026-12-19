@@ -52,6 +52,8 @@ public sealed class GtaSaMount : BaseGameMount
 	readonly ConcurrentDictionary<string, Lazy<PedMoves>> _moves = new( StringComparer.OrdinalIgnoreCase );
 	readonly Dictionary<string, PedMoves> _moveNames = new( StringComparer.OrdinalIgnoreCase );
 
+	Dictionary<string, HandlingFile.Entry> _handling = new( StringComparer.OrdinalIgnoreCase );
+
 	Lazy<Dictionary<string, ColModel>> _collisions;
 	Lazy<List<RwVec3[]>> _water;
 
@@ -88,6 +90,7 @@ public sealed class GtaSaMount : BaseGameMount
 		IndexLooseFiles();
 		ReadItemDefinitions();
 		ReadAnimGroups();
+		ReadHandling();
 		ReadSounds();
 
 		_collisions = new( LoadCollisions );
@@ -201,6 +204,13 @@ public sealed class GtaSaMount : BaseGameMount
 			_animGroups = AnimGroupFile.Parse( ReadText( path ) );
 	}
 
+	void ReadHandling()
+	{
+		if ( !_files.TryGetValue( "data/handling.cfg", out var path ) ) return;
+		try { _handling = HandlingFile.Parse( ReadText( path ) ); }
+		catch ( Exception e ) { Log.Warning( $"[gtasa] Could not read handling.cfg: {e.Message}" ); }
+	}
+
 	void ReadSounds()
 	{
 		if ( !_files.TryGetValue( "audio/config/pakfiles.dat", out var paks ) ) return;
@@ -237,6 +247,47 @@ public sealed class GtaSaMount : BaseGameMount
 			add( ResourceType.Model, path, new GtaModelLoader( source, def?.Txd ?? model, def ) );
 
 			if ( def?.Kind == "peds" ) RegisterPed( add, model, def );
+			if ( def?.Kind == "vehicles" ) RegisterVehicle( add, model, def, source );
+		}
+
+		RegisterWeapons( add );
+	}
+
+	/// <summary>Body and wheel as their own models, and a drivable prefab for road cars.</summary>
+	void RegisterVehicle( Action<ResourceType, string, ResourceLoader> add, string model, IdeFile.ModelDef def, ContentRef source )
+	{
+		add( ResourceType.Model, $"vehicles/{model}/body", new GtaModelLoader( source, def.Txd, def, VehiclePart.Body ) );
+
+		// Most cars carry their own wheel; the rest name a separate wheel model by id.
+		var wheelSource = source;
+		var wheelDef = def;
+		if ( def.WheelId > 0 && _modelsById.TryGetValue( def.WheelId, out var separate ) && _content.TryGetValue( $"{separate.Model}.dff", out var separateSource ) )
+		{
+			wheelSource = separateSource;
+			wheelDef = separate with { Kind = "vehicles" };
+		}
+		add( ResourceType.Model, $"vehicles/{model}/wheel", new GtaModelLoader( wheelSource, wheelDef.Txd, wheelDef, VehiclePart.Wheel ) );
+		add( ResourceType.Model, $"vehicles/{model}/rigged", new RiggedVehicleLoader( source, def, wheelSource, wheelDef ) );
+
+		if ( def.VehicleType is not ("car" or "mtruck" or "quad") ) return;
+
+		_handling.TryGetValue( def.HandlingId ?? model, out var handling );
+		var title = string.IsNullOrEmpty( def.GameName ) ? model : $"{char.ToUpperInvariant( model[0] )}{model[1..]}";
+		var prefab = new VehiclePrefabLoader( model, title, source, def, handling );
+		prefab.Tags.Add( "item" );
+		add( ResourceType.PrefabFile, $"entities/vehicles/gtasa_{model}.prefab", prefab );
+	}
+
+	void RegisterWeapons( Action<ResourceType, string, ResourceLoader> add )
+	{
+		foreach ( var stats in GtaWeaponStats.All )
+		{
+			if ( !_models.TryGetValue( stats.Model, out var def ) || def.Kind != "weapons" ) continue;
+			if ( !_content.ContainsKey( $"{stats.Model}.dff" ) ) continue;
+
+			var prefab = new WeaponPrefabLoader( stats );
+			prefab.Tags.Add( "weapon" );
+			add( ResourceType.PrefabFile, $"entities/weapons/gtasa_{stats.Model}.prefab", prefab );
 		}
 	}
 

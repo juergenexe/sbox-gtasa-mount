@@ -6,7 +6,7 @@ namespace GtaSa;
 /// Builds an s&amp;box model from one .dff: every visible atomic with its materials, bones and skin weights
 /// for peds, and a collision shape so it can be spawned as a prop.
 /// </summary>
-internal sealed class GtaModelLoader( ContentRef source, string txd, IdeFile.ModelDef def ) : ResourceLoader<GtaSaMount>
+internal sealed class GtaModelLoader( ContentRef source, string txd, IdeFile.ModelDef def, VehiclePart part = VehiclePart.All ) : ResourceLoader<GtaSaMount>
 {
 	/// <summary>Anything wider than this (in inches) gets a static trace mesh instead of a convex hull.</summary>
 	const float MaxHullSize = 60 * GtaConvert.Scale;
@@ -24,7 +24,7 @@ internal sealed class GtaModelLoader( ContentRef source, string txd, IdeFile.Mod
 			return null;
 		}
 
-		var geometry = ModelGeometry.Build( Host, dff, txd, def );
+		var geometry = ModelGeometry.Build( Host, dff, txd, def, part );
 		if ( geometry.Pieces.Count == 0 ) return null;
 
 		var builder = Model.Builder.WithName( Path );
@@ -93,17 +93,74 @@ internal sealed class GtaModelLoader( ContentRef source, string txd, IdeFile.Mod
 		}
 
 		var size = BBox.FromPoints( allPoints ).Size;
-		if ( rig is not null )
+		if ( part == VehiclePart.Wheel )
+		{
+			// Wheels are drawn only: the car finds the ground with traces.
+		}
+		else if ( rig is not null )
 		{
 			// Peds: a simple upright hull keeps them standing; the NPC prefab adds its own capsule anyway.
-			builder.AddCollisionHull( allPoints );
+			AddHulls( builder, allPoints );
 		}
 		else if ( MathF.Max( size.x, size.y ) <= MaxHullSize && def?.Kind != "cutscene" )
-			builder.AddCollisionHull( allPoints );
+			AddHulls( builder, allPoints );
 		else
-			builder.AddTraceMesh( allPoints, allIndices );
+			builder.AddCollisionMesh( allPoints, allIndices );
 
 		return builder.Create();
+	}
+
+	/// <summary>
+	/// The engine's hull builder fails on hulls with more than about 32 corners, so each hull is made from the
+	/// outermost point in each of 30 directions, and long models are cut into a few overlapping slices along
+	/// their length, one hull each, to keep the shape.
+	/// </summary>
+	internal static void AddHulls( ModelBuilder builder, List<Vector3> points )
+	{
+		if ( points.Count == 0 ) return;
+
+		var bounds = BBox.FromPoints( points );
+		var size = bounds.Size;
+		var axis = size.x >= size.y ? 0 : 1;
+		var length = axis == 0 ? size.x : size.y;
+		var slices = Math.Clamp( (int)MathF.Ceiling( length / MathF.Max( MathF.Min( size.z, axis == 0 ? size.y : size.x ) * 1.5f, 1 ) ), 1, 4 );
+		var start = axis == 0 ? bounds.Mins.x : bounds.Mins.y;
+		var step = length / slices;
+		var overlap = step * 0.15f;
+
+		for ( var i = 0; i < slices; i++ )
+		{
+			var lo = start + step * i - overlap;
+			var hi = start + step * (i + 1) + overlap;
+			var slice = points.Where( p => (axis == 0 ? p.x : p.y) is var v && v >= lo && v <= hi ).ToList();
+			if ( slice.Count < 4 ) continue;
+			builder.AddCollisionHull( HullPoints( slice ) );
+		}
+	}
+
+	internal static List<Vector3> HullPoints( List<Vector3> points, int directions = 30 )
+	{
+		if ( points.Count <= directions ) return points;
+
+		var chosen = new HashSet<int>();
+		var golden = MathF.PI * (3 - MathF.Sqrt( 5 ));
+		for ( var i = 0; i < directions; i++ )
+		{
+			var z = 1 - 2 * (i + 0.5f) / directions;
+			var r = MathF.Sqrt( 1 - z * z );
+			var dir = new Vector3( MathF.Cos( golden * i ) * r, MathF.Sin( golden * i ) * r, z );
+
+			var best = 0;
+			var bestDot = float.MinValue;
+			for ( var j = 0; j < points.Count; j++ )
+			{
+				var d = Vector3.Dot( points[j], dir );
+				if ( d > bestDot ) { bestDot = d; best = j; }
+			}
+			chosen.Add( best );
+		}
+
+		return chosen.Select( i => points[i] ).ToList();
 	}
 }
 

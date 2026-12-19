@@ -27,13 +27,20 @@ internal sealed class ModelGeometry
 	public List<Piece> Pieces { get; } = new();
 	public PedRig Rig { get; private set; }
 
-	public static ModelGeometry Build( GtaSaMount host, DffFile dff, string txd, IdeFile.ModelDef def )
+	public static ModelGeometry Build( GtaSaMount host, DffFile dff, string txd, IdeFile.ModelDef def, VehiclePart part = VehiclePart.All )
 	{
 		var result = new ModelGeometry();
 		var vehicle = def?.Kind == "vehicles";
 		var rig = PedRig.From( dff );
 
-		foreach ( var (geometry, world) in VisibleParts( dff, vehicle ) )
+		var parts = part switch
+		{
+			VehiclePart.Body => VisibleParts( dff, vehicle, wheels: false ),
+			VehiclePart.Wheel => WheelPart( dff ),
+			_ => VisibleParts( dff, vehicle, wheels: true ),
+		};
+
+		foreach ( var (geometry, world) in parts )
 		{
 			var skinned = rig is not null && geometry.SkinIndices is not null;
 			result.AddGeometry( host, geometry, world, txd, def, vehicle, skinned );
@@ -47,7 +54,24 @@ internal sealed class ModelGeometry
 	/// Atomics to draw, with their world matrices. Damaged and low-detail vehicle parts are hidden,
 	/// and the single wheel a car ships with is copied onto every wheel dummy, like the game does.
 	/// </summary>
-	static IEnumerable<(RwGeometry, RwMatrix)> VisibleParts( DffFile dff, bool vehicle )
+	/// <summary>The car's own wheel, centred on its axle, or nothing when the car has none.</summary>
+	static IEnumerable<(RwGeometry, RwMatrix)> WheelPart( DffFile dff )
+	{
+		foreach ( var atomic in dff.Atomics )
+		{
+			if ( atomic.Geometry < 0 || atomic.Geometry >= dff.Geometries.Count ) continue;
+			if ( atomic.Frame < 0 || atomic.Frame >= dff.Frames.Count ) continue;
+			var name = dff.Frames[atomic.Frame].Name.ToLowerInvariant();
+			// Cars name it "wheel"; separate wheel models (wheel_sr1, ...) carry one atomic and no "_vlo" part.
+			if ( name == "wheel" || (dff.Atomics.Count == 1 && !name.EndsWith( "_vlo" )) || name.StartsWith( "wheel_" ) && name.EndsWith( "_l0" ) )
+			{
+				yield return (dff.Geometries[atomic.Geometry], RwMatrix.Identity);
+				yield break;
+			}
+		}
+	}
+
+	static IEnumerable<(RwGeometry, RwMatrix)> VisibleParts( DffFile dff, bool vehicle, bool wheels )
 	{
 		RwAtomic? wheel = null;
 
@@ -59,12 +83,16 @@ internal sealed class ModelGeometry
 			var name = dff.Frames[atomic.Frame].Name.ToLowerInvariant();
 			if ( name.EndsWith( "_dam" ) || name.EndsWith( "_vlo" ) ) continue;
 
-			if ( vehicle && name == "wheel" ) wheel = atomic;
+			if ( vehicle && name == "wheel" )
+			{
+				wheel = atomic;
+				if ( !wheels ) continue;
+			}
 
 			yield return (dff.Geometries[atomic.Geometry], dff.Frames[atomic.Frame].World);
 		}
 
-		if ( wheel is not { } w ) yield break;
+		if ( !wheels || wheel is not { } w ) yield break;
 
 		var wheelFrame = dff.Frames[w.Frame];
 		var owner = wheelFrame.Parent;
@@ -187,6 +215,9 @@ internal sealed class ModelGeometry
 }
 
 /// <summary>Materials for RenderWare materials, cached on the mount so the map and models share them.</summary>
+/// <summary>Which part of a vehicle .dff to build: everything, the body without wheels, or one wheel.</summary>
+internal enum VehiclePart { All, Body, Wheel }
+
 internal static class GtaMaterials
 {
 	public static Material For( GtaSaMount host, RwMaterial m, string txd, IdeFile.ModelDef def, bool vehicle )

@@ -27,12 +27,25 @@ public static class IdeFile
 		public string AnimGroup { get; init; }
 		public string Voice { get; init; }
 
+		/// <summary>cars only: car, bike, boat, heli, plane, mtruck, quad, trailer, bmx, train.</summary>
+		public string VehicleType { get; init; }
+		public string HandlingId { get; init; }
+		public string GameName { get; init; }
+		/// <summary>cars only: model id of a separate wheel, or -1 when the car's own wheel is used.</summary>
+		public int WheelId { get; init; } = -1;
+		/// <summary>cars only: wheel diameters in metres.</summary>
+		public float WheelScaleFront { get; init; }
+		public float WheelScaleRear { get; init; }
+
 		public bool VisibleAt( int hour )
 		{
 			if ( Time is not { } t || t.On == t.Off ) return true;
 			return t.On < t.Off ? hour >= t.On && hour < t.Off : hour >= t.On || hour < t.Off;
 		}
 	}
+
+	static float ParseFloat( string s ) =>
+		float.TryParse( s, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var f ) ? f : 0;
 
 	public static void Parse( string text, string sourceName, Dictionary<string, ModelDef> models, Dictionary<int, ModelDef> byId, Dictionary<string, string> txdParents )
 	{
@@ -100,6 +113,12 @@ public static class IdeFile
 				PedType = section == "peds" && p.Length > 3 ? p[3] : null,
 				AnimGroup = section == "peds" && p.Length > 5 ? p[5] : null,
 				Voice = section == "peds" && p.Length > 12 ? p[12] : null,
+				VehicleType = section == "cars" && p.Length > 3 ? p[3].ToLowerInvariant() : null,
+				HandlingId = section == "cars" && p.Length > 4 ? p[4] : null,
+				GameName = section == "cars" && p.Length > 5 ? p[5] : null,
+				WheelId = section == "cars" && p.Length > 11 && int.TryParse( p[11], out var wheel ) ? wheel : -1,
+				WheelScaleFront = section == "cars" && p.Length > 12 ? ParseFloat( p[12] ) : 0,
+				WheelScaleRear = section == "cars" && p.Length > 13 ? ParseFloat( p[13] ) : 0,
 			};
 
 			models.TryAdd( def.Model, def );
