@@ -55,6 +55,42 @@ public sealed class GtaPed : BaseNpc
 		if ( !Renderer.IsValid() || !Renderer.Animation.IsValid ) return;
 		Renderer.Animation.Parameters.Set( PedGraphLoader.Speed, Animation.MoveVelocity.WithZ( 0 ).Length );
 		Renderer.Animation.Parameters.Set( PedGraphLoader.Dying, Dying );
+		Renderer.Animation.Parameters.Set( PedGraphLoader.Seated, Seated );
+	}
+
+	[Sync( SyncFlags.FromHost )] bool Seated { get; set; }
+	Vector3 standingOffset;
+
+	/// <summary>
+	/// In a seat: play the game's car sitting pose with the pelvis on the seat, and take the ped's own collision
+	/// out of the way so it doesn't drag on the car around it.
+	/// </summary>
+	protected override void OnSeatEnter( BaseChair chair )
+	{
+		base.OnSeatEnter( chair );
+		Seated = true;
+		SetSeated( true );
+	}
+
+	protected override void OnSeatExit( BaseChair chair )
+	{
+		base.OnSeatExit( chair );
+		Seated = false;
+		SetSeated( false );
+	}
+
+	void SetSeated( bool seated )
+	{
+		if ( Renderer.IsValid() )
+		{
+			var visual = Renderer.GameObject;
+			if ( seated ) standingOffset = visual.LocalPosition;
+			visual.LocalPosition = seated ? Vector3.Up * 6 : standingOffset;
+		}
+
+		foreach ( var collider in GameObject.GetComponentsInChildren<Collider>( true ) )
+			collider.Enabled = !seated;
+		if ( GetComponent<Rigidbody>( true ) is { } body ) body.Enabled = !seated;
 	}
 
 	bool SomeoneNearby() =>

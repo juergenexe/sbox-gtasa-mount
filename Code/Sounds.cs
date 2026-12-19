@@ -15,7 +15,8 @@ internal sealed class SfxSoundLoader( SfxArchive.Sound sound ) : ResourceLoader<
 		{
 			Channels = 1,
 			Rate = (uint)sound.SampleRate,
-			LoopStart = -1,
+			// Engines, horns and sirens loop from a point the bank gives; everything else has -1 there.
+			LoopStart = sound.LoopOffset < sound.Length / 2 ? sound.LoopOffset : -1,
 		} );
 	}
 }

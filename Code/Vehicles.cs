@@ -295,6 +295,11 @@ internal sealed class VehiclePrefabLoader( string model, string title, ContentRe
 				await BuildSandboxCar( go, sandboxCar, body, sit, eye, [exitLeft, exitRight] );
 			else
 				await BuildOwnCar( go, body, corners.Select( c => c.Value ).ToArray(), seatObject, sit, eye, [exitLeft, exitRight] );
+
+			var audio = go.AddComponent<GtaVehicleAudio>();
+			if ( handling is not null )
+				audio.MaxSpeed = MathF.Max( handling.MaxVelocity, 60 ) * (1000f / 3600f) * GtaConvert.Scale * 0.85f;
+			VehicleSoundBanks.Configure( audio, Host.Sfx, model, handling?.Mass ?? 1500 );
 		}
 
 		return prefab = builder.Create();
@@ -308,6 +313,7 @@ internal sealed class VehiclePrefabLoader( string model, string title, ContentRe
 		chair.ExitPoints = exits;
 		chair.TooltipTitle = "Drive";
 		chair.TooltipIcon = "directions_car";
+		chair.AllowWeapons = false; // Attack1 is the horn
 		return chair;
 	}
 

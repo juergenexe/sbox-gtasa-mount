@@ -44,6 +44,8 @@ need to run the script again.
 | `mount://gtasa/maps/san_andreas.scene` | The whole state, ready to play on. Spawn point on Grove Street. |
 | `mount://gtasa/maps/los_santos`, `san_fierro`, `las_venturas`, `countryside` | One region each. These load much faster. |
 | `entities/npcs/gtasa_<ped>.prefab` | One NPC per pedestrian type, in the Sandbox spawn menu |
+| `entities/vehicles/gtasa_<car>.prefab` | Every road car, drivable, in the spawn menu's Entities tab |
+| `entities/weapons/gtasa_<weapon>.prefab` | GTA's guns and melee weapons, in the Weapons tab |
 | `mount://gtasa/vehicles/<name>.vmdl` | Every car, bike, boat, plane and helicopter |
 | `mount://gtasa/peds/<name>.vmdl` | Ped models, skinned to their skeleton |
 | `mount://gtasa/weapons/...`, `objects/<ide file>/...` | Weapons and map objects |
@@ -81,21 +83,34 @@ need to run the script again.
   placeholder paint becomes a red/white paint job with real light colours. Change these in
   `GtaMaterials.Tint` in `ModelGeometry.cs`.
 
+### Cars
+
+- Press **Use** to get in. Inside Sandbox each car is one of Sandbox's own `FourWheelVehicle`s with its chase
+  camera, on a rigged copy of the GTA model. Mass, top speed, power, drive type and grip come from
+  `handling.cfg`. Elsewhere the mount falls back to a simpler car of its own.
+- **Sounds are the game's own**, from the `GENRL` bank each car uses in San Andreas:
+  - engine idle, a rev sweep for each gear, cruise and throttle-off sounds
+  - horn on **Attack1**, and a siren on emergency vehicles that **Attack2** toggles
+  - tyre squeal, crashes, the door and the starter
+- GTA peds can drive them too, sitting in the game's car pose.
+
 ## Limits
 
 - **Which voice belongs to which ped** is stored inside the game's `.exe`, not in any data file, so the mount
   can't look it up. It estimates each speech bank's pitch to tell male voices from female ones, then gives
   each ped type a fixed voice of the right gender. The voice will fit, but it's usually not the exact one
   that ped type uses in the game.
-- No vehicle driving or physics, no traffic or ped spawning across the map, no interiors, no day/night cycle,
-  no radio.
+- Bikes, boats, planes and helicopters are models only, not drivable. No traffic or ped spawning across the
+  map, no interiors, no day/night cycle, no radio yet.
+- Which engine bank each car uses is also in the `.exe`; the mount uses a community-made list of it.
 - The player model (CJ) is assembled from clothing at runtime by the game, so CJ isn't a ped prefab.
   His body parts are in `player/...`.
 - Loading `san_andreas.scene` takes a while the first time, because the whole map is built and merged.
 
 ## Status
 
-Work in progress. It hasn't been compiled or run yet, so expect fixes after the first load.
+Work in progress. It compiles and runs. The map, NPCs, cars and car sounds have been tested in the editor
+and the game. Weapons are in the spawn menu, but how they sit in the hand hasn't been checked yet.
 
 ## Files
 
@@ -108,6 +123,10 @@ Code/GtaModelLoader.cs         pieces → s&box Model (meshes, bones, collision)
 Code/Animation.cs              ped rig, .ifp sampling, skeleton / clip / animation graph loaders
 Code/Npc.cs                    GtaPed NPC component and the NPC prefab loader
 Code/Sounds.cs                 sound loader and voice casting
+Code/Vehicles.cs               handling.cfg, car prefabs (Sandbox car or GtaVehicle fallback)
+Code/RiggedVehicle.cs          car model with wheel bones for Sandbox's car
+Code/VehicleAudio.cs           which GENRL banks each car uses, and the car sound component
+Code/Weapons.cs                GTA weapons on the engine's BaseCombatWeapon
 Code/MapScene.cs               map scenes: chunked world, collision, water, lighting, spawn
 Code/GtaConvert.cs             GTA space (metres, Y forward) → s&box space (inches, X forward)
 install-to-game.sh             copies the compiled mount into the game's mounts folder
