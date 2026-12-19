@@ -53,7 +53,7 @@ internal sealed class GtaModelLoader( ContentRef source, string txd, IdeFile.Mod
 						Tangent = ModelGeometry.TangentFor( normal ),
 						TexCoord = piece.UVs[i],
 						Color = piece.Colors[i],
-						BlendIndices = piece.BlendIndices[i],
+						BlendIndices = PedPhysics.RemapSkin( rig, piece.BlendIndices[i] ),
 						BlendWeights = piece.BlendWeights[i],
 					};
 				}
@@ -99,8 +99,8 @@ internal sealed class GtaModelLoader( ContentRef source, string txd, IdeFile.Mod
 		}
 		else if ( rig is not null )
 		{
-			// Peds: a simple upright hull keeps them standing; the NPC prefab adds its own capsule anyway.
-			AddHulls( builder, allPoints );
+			// Peds: a ragdoll and hitboxes on the skeleton. The NPC prefab has its own capsule for walking around.
+			PedPhysics.Add( builder, rig );
 		}
 		else if ( MathF.Max( size.x, size.y ) <= MaxHullSize && def?.Kind != "cutscene" )
 			AddHulls( builder, allPoints );

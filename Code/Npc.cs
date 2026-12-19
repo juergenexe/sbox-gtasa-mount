@@ -19,9 +19,7 @@ public sealed class GtaPed : BaseNpc
 	/// <summary>How close (inches) someone has to be before the ped starts talking.</summary>
 	[Property] public float ChatterRange { get; set; } = 400;
 
-	[Sync( SyncFlags.FromHost )] bool Dying { get; set; }
 
-	TimeUntil finishDeath;
 	TimeUntil nextChatter;
 	GameObject attacker;
 	SoundHandle voice;
@@ -38,16 +36,10 @@ public sealed class GtaPed : BaseNpc
 	{
 		base.OnUpdate();
 
-		if ( Dying && Networking.IsHost && finishDeath )
-		{
-			FinishDeath();
-			return;
-		}
-
 		if ( voice.IsValid() ) voice.Position = WorldPosition + Vector3.Up * EyeHeight;
 		CheckForThreats();
 
-		if ( !Dying && nextChatter && SomeoneNearby() )
+		if ( nextChatter && SomeoneNearby() )
 		{
 			Say( SpeechSounds );
 			nextChatter = Random.Shared.Float( 8, 20 );
@@ -55,7 +47,6 @@ public sealed class GtaPed : BaseNpc
 
 		if ( !Renderer.IsValid() || !Renderer.Animation.IsValid ) return;
 		Renderer.Animation.Parameters.Set( PedGraphLoader.Speed, Animation.MoveVelocity.WithZ( 0 ).Length );
-		Renderer.Animation.Parameters.Set( PedGraphLoader.Dying, Dying );
 		Renderer.Animation.Parameters.Set( PedGraphLoader.Seated, Seated );
 	}
 
@@ -118,7 +109,7 @@ public sealed class GtaPed : BaseNpc
 	GameObject scaredOf;
 	float peakFear;
 	TimeSince sinceScared;
-	bool fleeing;
+	bool fleeing, hurt;
 	TimeSince sinceLooked = 0;
 	TimeSince sinceChecked;
 
@@ -142,7 +133,8 @@ public sealed class GtaPed : BaseNpc
 
 		if ( Fear > 0 && scaredOf.IsValid() )
 		{
-			if ( !fleeing ) Say( PainSounds );
+			if ( !fleeing ) Say( hurt ? PainSounds : SpeechSounds );
+			hurt = false;
 			fleeing = true;
 
 			var flee = GetSchedule<FleeSchedule>();
@@ -178,7 +170,7 @@ public sealed class GtaPed : BaseNpc
 	/// <summary>A gunshot, a gun pointed at them or a shove only changes what the ped does if it stops what it's doing.</summary>
 	void CheckForThreats()
 	{
-		if ( !Networking.IsHost || Dying || IsSeated || sinceChecked < 0.25f ) return;
+		if ( !Networking.IsHost || IsSeated || sinceChecked < 0.25f ) return;
 		sinceChecked = 0;
 
 		var threatened = Senses?.Disturbance is not null || PlayerAimingAtMe() is not null;
@@ -200,7 +192,7 @@ public sealed class GtaPed : BaseNpc
 			var eye = player.EyePosition;
 			var toPed = chest - eye;
 			if ( toPed.Length > 1500 ) continue;
-			if ( player.GameObject.GetComponentInChildren<BaseCombatWeapon>() is null ) continue;
+			if ( !player.GameObject.GetComponentsInChildren<BaseCombatWeapon>().Any( IsGun ) ) continue;
 
 			var forward = player.EyeAngles.Forward;
 			var along = Vector3.Dot( toPed, forward );
@@ -210,23 +202,30 @@ public sealed class GtaPed : BaseNpc
 		return null;
 	}
 
+	/// <summary>A gun, not a tool: the physgun and toolgun are weapons too, and peds don't mind those.</summary>
+	static bool IsGun( BaseCombatWeapon weapon )
+	{
+		if ( weapon is GtaWeapon gta ) return gta.UsesAmmo;
+		for ( var t = weapon.GetType(); t is not null; t = t.BaseType )
+			if ( t.Name == "BaseBulletWeapon" ) return true;
+		return false;
+	}
+
 	protected override void OnDamaged( IDamageable.DamageEvent e )
 	{
 		attacker = e.Instigator;
 		Say( PainSounds );
+		hurt = true;
 		fleeing = false;
 		EndCurrentSchedule();
 	}
 
-	protected override bool BeginDeathSequence( IDamageable.DeathEvent death )
+	/// <summary>A last cry, then the engine leaves the body behind as a ragdoll.</summary>
+	protected override void OnDeath( IDamageable.DeathEvent death )
 	{
-		Dying = true;
 		Say( PainSounds );
-		finishDeath = PedGraphLoader.DeathSeconds;
-		return true;
+		base.OnDeath( death );
 	}
-
-	protected override GameObject CreateRagdoll() => null;
 }
 
 /// <summary>
@@ -263,22 +262,33 @@ internal sealed class PedPrefabLoader( string model, string title, bool female )
 			renderer.Model = mdl;
 			renderer.UseAnimGraph = true;
 
+			// Bullets and melee hit the model's flesh hitboxes (built on the skeleton), so hits bleed and headshots count.
+			var hitboxes = visual.AddComponent<ModelHitboxes>();
+			hitboxes.Renderer = renderer;
+			hitboxes.Target = go;
+
 			// A solid collider, so the ped can be bumped into, shot and hit. (Weapons skip anything tagged playercontroller.)
 			var hull = new GameObject( go, true, "Collider" );
+			// Slimmer than the body and below the head, so it stops players without stealing hits from the hitboxes.
 			var capsule = hull.AddComponent<CapsuleCollider>();
-			capsule.Radius = 12;
-			capsule.Start = Vector3.Up * 12;
-			capsule.End = Vector3.Up * 60;
+			capsule.Radius = 9;
+			capsule.Start = Vector3.Up * 10;
+			capsule.End = Vector3.Up * 42;
+			capsule.Surface = Surface.FindByName( "flesh" );
 
 			var body = go.AddComponent<Rigidbody>();
 			body.MotionEnabled = false;
-			body.EnableImpactDamage = false;
+			// Thrown or slammed into something hard enough, it hurts (and Sandbox leaves blood where it hit).
+			body.EnableImpactDamage = true;
+			body.MinImpactDamageSpeed = 500;
 			body.CollisionEventsEnabled = true;
 			body.Locking = new PhysicsLock { Pitch = true, Roll = true };
 
 			var agent = go.AddComponent<NavMeshAgent>();
 			agent.Radius = 12;
 			agent.Height = 70;
+			// Walk, don't jump gaps or drop off ledges like a stuntman: GTA peds stay on the pavement.
+			agent.AllowAllLinkTypes = false;
 
 			var navigation = go.AddComponent<NavigationLayer>();
 			navigation.MovementMode = NavigationLayer.MovementModes.Kinematic;

@@ -59,9 +59,11 @@ need to run the script again.
   blend by speed, and getting killed plays the game's `KO_shot_front` death animation.
 - **Movement speed** is measured from the animations, so their feet don't slide.
 - **Behaviour:** they wander and talk now and then when a player is close. They run when they're hurt, hear
-  gunfire or have a gun pointed at them, crying out as they go. Walk into one and it steps aside and says
-  something. Stand near one and it may turn to look at you. They're solid: you bump into them, and bullets
-  and melee hit them.
+  gunfire or have a gun pointed at them (tools like the physgun don't count). Walk into one and it steps aside
+  and says something. Stand near one and it may turn to look at you. They stay on the pavement instead of
+  jumping gaps or dropping off ledges.
+- **Hits and death:** each ped has flesh hitboxes and a ragdoll built on its skeleton, so shots bleed, headshots
+  count, and the dead fall as ragdolls. Being thrown or slammed into something hurts them.
 - **Voices** come from the game's pedestrian speech (`SPC_GA`) and pain (`PAIN_A`) banks. Every ped type always
   gets the same voice, and the voice matches the ped's gender. See *Limits* for how that's decided.
 
@@ -139,6 +141,7 @@ Code/Vehicles.cs               handling.cfg, car prefabs (Sandbox car or GtaVehi
 Code/RiggedVehicle.cs          car model with wheel bones for Sandbox's car
 Code/VehicleAudio.cs           which GENRL banks each car uses, and the car sound component
 Code/Weapons.cs                GTA weapons on the engine's BaseCombatWeapon
+Code/PedPhysics.cs             ped ragdolls and hitboxes, built on the skeleton
 Code/Radio.cs                  radio stations from audio/streams, and the car radio component
 Code/MapScene.cs               map scenes: chunked world, collision, water, lighting, spawn
 Code/GtaConvert.cs             GTA space (metres, Y forward) → s&box space (inches, X forward)
