@@ -58,6 +58,12 @@ public sealed class GtaSaMount : BaseGameMount
 	Lazy<List<RwVec3[]>> _water;
 
 	internal SfxArchive Sfx { get; private set; }
+
+	RadioLibrary _radio;
+
+	/// <summary>The radio stations, indexed the first time a car radio is switched on.</summary>
+	internal RadioLibrary Radio => _radio ??= RadioLibrary.Read( name =>
+		_files.TryGetValue( $"audio/streams/{name}", out var actual ) ? () => _fs.OpenRead( actual ) : null );
 	internal VoiceCasting Voices { get; private set; }
 
 	public static string ResourcePath( string relative, string extension ) => $"mount://{MountIdent}/{relative}{extension}";

@@ -94,6 +94,16 @@ need to run the script again.
   - tyre squeal, crashes, the door and the starter
 - GTA peds can drive them too, sitting in the game's car pose.
 
+### Radio
+
+- Every car has the game's radio: all 11 stations, from Playback FM to WCTR, read straight from `audio/streams`.
+  Only the driver hears it, as in San Andreas.
+- **Reload (R)** tunes to the next station. Past the last one the radio is off. The station name shows at the
+  top of the screen.
+- Tuning in lands in the middle of a song. After that, songs play with their DJ intros and outros, and station
+  chatter and the game's adverts play between them.
+- The track that's playing is decrypted into the game's data folder (`gtasa_radio/`) and deleted when it ends.
+
 ## Limits
 
 - **Which voice belongs to which ped** is stored inside the game's `.exe`, not in any data file, so the mount
@@ -101,7 +111,7 @@ need to run the script again.
   each ped type a fixed voice of the right gender. The voice will fit, but it's usually not the exact one
   that ped type uses in the game.
 - Bikes, boats, planes and helicopters are models only, not drivable. No traffic or ped spawning across the
-  map, no interiors, no day/night cycle, no radio yet.
+  map, no interiors, no day/night cycle.
 - Which engine bank each car uses is also in the `.exe`; the mount uses a community-made list of it.
 - The player model (CJ) is assembled from clothing at runtime by the game, so CJ isn't a ped prefab.
   His body parts are in `player/...`.
@@ -127,6 +137,7 @@ Code/Vehicles.cs               handling.cfg, car prefabs (Sandbox car or GtaVehi
 Code/RiggedVehicle.cs          car model with wheel bones for Sandbox's car
 Code/VehicleAudio.cs           which GENRL banks each car uses, and the car sound component
 Code/Weapons.cs                GTA weapons on the engine's BaseCombatWeapon
+Code/Radio.cs                  radio stations from audio/streams, and the car radio component
 Code/MapScene.cs               map scenes: chunked world, collision, water, lighting, spawn
 Code/GtaConvert.cs             GTA space (metres, Y forward) → s&box space (inches, X forward)
 install-to-game.sh             copies the compiled mount into the game's mounts folder

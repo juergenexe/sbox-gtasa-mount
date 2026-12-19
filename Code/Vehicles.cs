@@ -300,6 +300,7 @@ internal sealed class VehiclePrefabLoader( string model, string title, ContentRe
 			if ( handling is not null )
 				audio.MaxSpeed = MathF.Max( handling.MaxVelocity, 60 ) * (1000f / 3600f) * GtaConvert.Scale * 0.85f;
 			VehicleSoundBanks.Configure( audio, Host.Sfx, model, handling?.Mass ?? 1500 );
+			go.AddComponent<GtaRadio>();
 		}
 
 		return prefab = builder.Create();
