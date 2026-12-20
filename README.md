@@ -7,6 +7,8 @@ An s&box game mount for **your own installed copy** of Grand Theft Auto: San And
 - spawnable **NPCs** that walk, talk, get hurt and die like San Andreas peds
 - every **sound and voice line** from the game's sound banks
 - **the map** as playable scenes, with the game's own collision and water
+- on the map, **San Andreas itself**: CJ, the HUD and radar, traffic and pedestrians, gang turf, pickups,
+  the wanted level and police, car damage, swimming, the clock and weather
 
 This project contains no Rockstar content. It only contains readers for the game's file formats. Everything is
 read from your install the moment it is used, the same way Facepunch's own mounts work for other games.
@@ -83,9 +85,8 @@ need to run the script again.
   All PC texture formats are decoded.
 - **Transparency** is a hard cut-out for fences and leaves and blended for glass and smoke. Objects the game
   draws double-sided stay double-sided.
-- **Vehicles:** damaged and low-detail parts are hidden. The wheel is copied onto all four corners, and the
-  placeholder paint becomes a red/white paint job with real light colours. Change these in
-  `GtaMaterials.Tint` in `ModelGeometry.cs`.
+- **Vehicles:** low-detail parts are hidden. The wheel is copied onto all four corners. Each car gets one of
+  its own colour combinations from `carcols.dat`, like in the game.
 
 ### Cars
 
@@ -108,23 +109,47 @@ need to run the script again.
   chatter and the game's adverts play between them.
 - The track that's playing is decrypted into the game's data folder (`gtasa_radio/`) and deleted when it ends.
 
+## Playing on the map
+
+Load `mount://gtasa/maps/san_andreas.scene` for the whole state. (The region scenes stop at the region's edge:
+`los_santos` ends at the north of LS.) On a San Andreas map Sandbox turns into the game:
+
+- **You are CJ**, built from the clothes in `player.img`, with his own walk, run, sprint, fall, car and swim
+  animations. `gtasa_skin <ped>` plays as any other ped. Dying leaves CJ's own ragdoll, and says **wasted**.
+- **The HUD:** the round radar with the game's map tiles and blips, weapon, ammo, clock, health, armour,
+  money and wanted stars, in the game's fonts. `gtasa_hud 0` brings back Sandbox's.
+- **The clock and weather** run from `timecyc.dat`: one game minute per second, each region with its own
+  weathers. `gtasa_timescale` changes the speed.
+- **Traffic and pedestrians** around you, on the game's own roads and footpaths (`nodes*.dat`). Drivers are
+  real peds working the car's pedals; they stop and honk when you stand in their way. Press **Use** on a
+  car someone is driving to drag them out. In gang turf most people about are that gang.
+  `gtasa_traffic` and `gtasa_peds` set how many.
+- **Gang territories** from the game's script, coloured on the radar (`gtasa_turf 0` hides them).
+- **Pickups** where the game puts them (read from `main.scm`): weapons, health, body armour and police
+  bribes, with the game's pickup sounds. They come back a minute after you take them. People drop cash.
+- **Wanted level:** crimes the police see bring stars. Police cars come along the roads with sirens and
+  officers get out; they arrest you at one star and shoot from two. Get out of sight and away from them and
+  the stars flash, then go. **Busted** costs $100 and your guns, at the nearest police station.
+- **Car damage:** bullets, crashes and blasts dent each panel into the game's damaged version of it; a
+  second hard hit knocks doors, bonnets, boots and bumpers off. The engine smokes, catches fire and blows up,
+  leaving a charred wreck and throwing out whoever was driving.
+- **Swimming** in the sea, rivers and pools, floating at the surface (hold crouch to dive).
+
 ## Limits
 
 - **Which voice belongs to which ped** is stored inside the game's `.exe`, not in any data file, so the mount
   can't look it up. It estimates each speech bank's pitch to tell male voices from female ones, then gives
   each ped type a fixed voice of the right gender. The voice will fit, but it's usually not the exact one
   that ped type uses in the game.
-- Bikes, boats, planes and helicopters are models only, not drivable. No traffic or ped spawning across the
-  map, no interiors, no day/night cycle.
+- Bikes, boats, planes and helicopters are models only, not drivable yet. No interiors, missions, shops or
+  wanted-level helicopters and roadblocks.
 - Which engine bank each car uses is also in the `.exe`; the mount uses a community-made list of it.
-- The player model (CJ) is assembled from clothing at runtime by the game, so CJ isn't a ped prefab.
-  His body parts are in `player/...`.
 - Loading `san_andreas.scene` takes a while the first time, because the whole map is built and merged.
 
 ## Status
 
-Work in progress. It compiles and runs. The map, NPCs, cars and car sounds have been tested in the editor
-and the game. Weapons are in the spawn menu, but how they sit in the hand hasn't been checked yet.
+Work in progress. It compiles and runs. Everything under "Playing on the map" has been tried in the editor,
+mostly through scripted checks and screenshots rather than long play sessions, so expect rough edges.
 
 ## Files
 
@@ -143,9 +168,19 @@ Code/VehicleAudio.cs           which GENRL banks each car uses, and the car soun
 Code/Weapons.cs                GTA weapons on the engine's BaseCombatWeapon
 Code/PedPhysics.cs             ped ragdolls and hitboxes, built on the skeleton
 Code/Radio.cs                  radio stations from audio/streams, and the car radio component
-Code/MapScene.cs               map scenes: chunked world, collision, water, lighting, spawn
+Code/MapScene.cs               map scenes: chunked world, collision, water (and swimming), lighting, spawn
+Code/PlayerModel.cs            CJ, put together from player.img like the game does
+Code/PlayerBody.cs             the player as a GTA ped: animations, seats, swimming, pain voice, corpse
+Code/Hud.cs, HudAssets.cs      the HUD and radar, and the game's bitmap fonts
+Code/TimeCycle.cs              clock, weather, sun and sky from timecyc.dat
+Code/Traffic.cs                pedestrians and traffic on the game's paths, AI drivers, carjacking
+Code/Gangs.cs                  gang territories from main.scm
+Code/Pickups.cs                the game's pickups and dropped cash
+Code/Police.cs                 wanted level, police cars and officers, busted
+Code/CarDamage.cs              panel damage, parts falling off, fire, explosions and wrecks
+Code/CarPaint.cs               car colours from carcols.dat
 Code/GtaConvert.cs             GTA space (metres, Y forward) → s&box space (inches, X forward)
 install-to-game.sh             copies the compiled mount into the game's mounts folder
 Code/Formats/                  file readers: .img, RenderWare chunks, .txd, .dff, .ide, animgrp.dat,
-                               .ifp, SFX banks, .ipl, .col, water.dat
+                               .ifp, SFX banks, .ipl, .col, water.dat, paths, main.scm (turf, pickups)
 ```
