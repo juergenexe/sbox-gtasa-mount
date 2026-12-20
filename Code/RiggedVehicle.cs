@@ -46,7 +46,11 @@ internal sealed class RiggedVehicleLoader( ContentRef source, IdeFile.ModelDef d
 		var corners = Corners.Select( c => Dummy( dff, c.Dummy ) ).ToArray();
 		if ( corners.Any( c => c is null ) ) return null;
 
-		var body = ModelGeometry.Build( Host, dff, def.Txd, def, VehiclePart.Body );
+		// Panels with a damaged version (bonnet, boot, doors, bumpers, windscreen) get a bone each for the intact and the
+		// damaged mesh, so the car can swap them as it takes damage. The rest of the body rides on the root.
+		var panels = ModelGeometry.Panels( dff );
+		var panelFrames = new HashSet<string>( panels.Keys.SelectMany( p => new[] { $"{p}_ok", $"{p}_dam" } ), StringComparer.OrdinalIgnoreCase );
+		var body = ModelGeometry.Build( Host, dff, def.Txd, def, VehiclePart.Body, panelFrames );
 		var wheel = ModelGeometry.Build( Host, wheelDff, wheelDef.Txd, wheelDef, VehiclePart.Wheel );
 		if ( body.Pieces.Count == 0 ) return null;
 
@@ -69,8 +73,23 @@ internal sealed class RiggedVehicleLoader( ContentRef source, IdeFile.ModelDef d
 			spinBone[i] = bones.Count;
 			bones.Add( ($"wheel_{corner}_spin", at, parent) );
 		}
+		var panelBones = new List<(int Bone, ModelGeometry Geometry)>();
+		foreach ( var (panel, (ok, damaged)) in panels )
+		{
+			var at = GtaConvert.Position( dff.Frames[ok.Frame].World.Pos );
+			foreach ( var (suffix, atomic) in new[] { ("", ok), (GtaCarDamage.DamagedSuffix, damaged) } )
+			{
+				panelBones.Add( (bones.Count, ModelGeometry.FromAtomics( Host, dff, [atomic], def.Txd, def )) );
+				bones.Add( ($"{GtaCarDamage.PanelPrefix}{panel}{suffix}", at, "root") );
+			}
+		}
+
 		foreach ( var (name, position, parent) in bones )
 			builder.AddBone( name, position, Rotation.Identity, parent );
+
+		foreach ( var (bone, geometry) in panelBones )
+			foreach ( var piece in geometry.Pieces )
+				AddMesh( builder, piece, piece.Positions.Select( GtaConvert.Position ).ToArray(), piece.Normals.Select( GtaConvert.Direction ).ToArray(), bone );
 
 		var bodyPoints = new List<Vector3>();
 		foreach ( var piece in body.Pieces )

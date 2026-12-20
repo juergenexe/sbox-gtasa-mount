@@ -1,0 +1,195 @@
+namespace GtaSa;
+
+/// <summary>
+/// Car damage like San Andreas: crashes, bullets and blasts wear the car down, and the panel nearest each hit
+/// (bonnet, boot, doors, bumpers, windscreen) swaps to the game's own damaged version of it. Badly hurt, the engine
+/// smokes; nearly done, it catches fire, burns for a few seconds and blows up, leaving a burnt-out wreck.
+/// </summary>
+public sealed class GtaCarDamage : Component, Component.IDamageable, Component.ICollisionListener
+{
+	internal const string PanelPrefix = "panel_";
+	internal const string DamagedSuffix = "_dam";
+
+	public const float MaxHealth = 1000;
+	const float SmokeBelow = 400, FireBelow = 150, BurnPerSecond = 35;
+
+	[Sync( SyncFlags.FromHost )] public float Health { get; private set; } = MaxHealth;
+	[Sync( SyncFlags.FromHost )] public long DamagedPanels { get; private set; }
+	[Sync( SyncFlags.FromHost )] public bool Wrecked { get; private set; }
+
+	SkinnedModelRenderer renderer;
+	readonly List<string> panels = new();
+	long shownPanels = -1;
+	bool shownWreck;
+	GameObject smoke, fire;
+	TimeSince sinceHit;
+
+	protected override void OnStart()
+	{
+		renderer = GetComponent<SkinnedModelRenderer>();
+		if ( renderer?.Model is { } model )
+		{
+			for ( var i = 0; i < model.Bones.AllBones.Count; i++ )
+			{
+				var name = model.Bones.AllBones[i].Name;
+				if ( name.StartsWith( PanelPrefix ) && !name.EndsWith( DamagedSuffix ) ) panels.Add( name );
+			}
+		}
+	}
+
+	// ------------------------------------------------------------------ taking damage (host)
+
+	void IDamageable.OnDamage( in DamageInfo damage )
+	{
+		if ( IsProxy || Wrecked ) return;
+
+		// Bullets chip away; explosions take most of it in one go.
+		var amount = damage.Damage * (damage.Tags.Has( "explosion" ) || damage.Tags.Has( "blast" ) ? 6 : 2.5f);
+		Hurt( amount, damage.Position, panelChance: damage.Damage > 40 ? 1 : 0.3f );
+	}
+
+	void ICollisionListener.OnCollisionStart( Collision collision )
+	{
+		if ( IsProxy || Wrecked ) return;
+
+		// Speed into the surface, in metres a second; anything under a gentle bump does nothing.
+		var speed = MathF.Abs( collision.Contact.NormalSpeed ) / GtaConvert.Scale;
+		if ( speed < 4 ) return;
+
+		Hurt( (speed - 4) * (speed - 4) * 6, collision.Contact.Point, panelChance: speed > 7 ? 1 : 0.4f );
+	}
+
+	void Hurt( float amount, Vector3 at, float panelChance )
+	{
+		if ( amount <= 0 ) return;
+		Health = MathF.Max( 0, Health - amount );
+		sinceHit = 0;
+
+		if ( Random.Shared.Float() <= panelChance && Nearest( at ) is { } panel )
+			DamagedPanels |= 1L << panel;
+	}
+
+	/// <summary>The intact panel closest to a point on the car, by index.</summary>
+	int? Nearest( Vector3 point )
+	{
+		int? best = null;
+		var bestDistance = float.MaxValue;
+		for ( var i = 0; i < panels.Count && i < 63; i++ )
+		{
+			if ( (DamagedPanels & (1L << i)) != 0 ) continue;
+			if ( renderer.GetBoneObject( panels[i] ) is not { } bone ) continue;
+			var d = bone.WorldPosition.Distance( point );
+			if ( d < bestDistance ) { bestDistance = d; best = i; }
+		}
+		return bestDistance < 120 ? best : null;
+	}
+
+	protected override void OnFixedUpdate()
+	{
+		if ( IsProxy || Wrecked ) return;
+
+		// On fire: it burns down on its own, then goes up.
+		if ( Health < FireBelow ) Health = MathF.Max( 0, Health - BurnPerSecond * Time.Delta );
+		if ( Health <= 0 ) Explode();
+	}
+
+	void Explode()
+	{
+		Wrecked = true;
+		DamagedPanels = (1L << Math.Min( panels.Count, 63 )) - 1;
+
+		var centre = renderer?.Bounds.Center ?? WorldPosition;
+		var blast = GameObject.Clone( "/prefabs/engine/explosion_med.prefab", new Transform( centre ) );
+		if ( blast.IsValid() && Networking.IsActive ) blast.NetworkSpawn();
+
+		if ( GetComponent<Rigidbody>() is { } body )
+			body.ApplyImpulse( Vector3.Up * body.Mass * 350 + Vector3.Random.WithZ( 0 ) * body.Mass * 80 );
+
+		// Nobody drives a burnt-out shell: the AI gives up, the engine dies, and the seat is out of use.
+		if ( GetComponent<GtaDriver>() is { } driver ) driver.Destroy();
+		if ( GetComponent<GtaVehicleAudio>() is { } audio ) audio.AiDriving = false;
+		if ( GetComponentInChildren<BaseChair>() is { } chair ) chair.Enabled = false;
+	}
+
+	// ------------------------------------------------------------------ how it looks (everyone)
+
+	protected override void OnUpdate()
+	{
+		if ( !renderer.IsValid() ) return;
+
+		if ( DamagedPanels != shownPanels )
+		{
+			for ( var i = 0; i < panels.Count; i++ )
+			{
+				var damaged = i < 63 && (DamagedPanels & (1L << i)) != 0;
+				Show( panels[i], !damaged );
+				Show( panels[i] + DamagedSuffix, damaged );
+			}
+			shownPanels = DamagedPanels;
+		}
+
+		if ( Wrecked && !shownWreck )
+		{
+			shownWreck = true;
+			// The shader tints per material, so the wreck gets charred copies of its own materials.
+			var materials = renderer.Materials;
+			for ( var i = 0; i < materials.Count; i++ )
+			{
+				if ( materials.GetOriginal( i ) is not { } material ) continue;
+				var burnt = material.CreateCopy();
+				burnt.Set( "g_vGtaTint", new Vector4( 0.16f, 0.15f, 0.14f, 1 ) );
+				materials.SetOverride( i, burnt );
+			}
+		}
+
+		var engine = EnginePosition();
+		smoke = Effect( smoke, Health < SmokeBelow && !Wrecked || Wrecked && sinceHit < 20, "particles/smoke.prefab", engine, Health < FireBelow ? 0.9f : 0.5f );
+		fire = Effect( fire, Health < FireBelow && !Wrecked || Wrecked && sinceHit < 12, "particles/fire.prefab", engine, 0.6f );
+	}
+
+	void Show( string bone, bool visible )
+	{
+		if ( renderer.GetBoneObject( bone ) is not { } go ) return;
+		go.Flags |= GameObjectFlags.ProceduralBone;
+		go.LocalScale = visible ? Vector3.One : Vector3.One * 0.001f;
+	}
+
+	/// <summary>Where the engine is: under the bonnet if the car has one, else the front of the car.</summary>
+	Vector3 EnginePosition()
+	{
+		// The bonnet's bone sits at its hinge by the windscreen; the engine is further forward, at the bonnet's height.
+		var b = renderer.Model?.Bounds ?? new BBox( -50, 50 );
+		var height = b.Maxs.z * 0.5f;
+		var bonnet = panels.FirstOrDefault( p => p.Contains( "bonnet" ) );
+		if ( bonnet is not null && renderer.GetBoneObject( bonnet ) is { } go ) height = WorldTransform.PointToLocal( go.WorldPosition ).z;
+		return WorldTransform.PointToWorld( new Vector3( b.Maxs.x * 0.6f, 0, height ) );
+	}
+
+	/// <summary>A local (unnetworked) effect that follows the car while <paramref name="on"/>.</summary>
+	GameObject Effect( GameObject current, bool on, string prefab, Vector3 at, float scale )
+	{
+		if ( !on )
+		{
+			if ( current.IsValid() ) current.Destroy();
+			return null;
+		}
+
+		if ( !current.IsValid() )
+		{
+			current = GameObject.Clone( prefab, new Transform( at ) );
+			if ( !current.IsValid() ) return null;
+			current.NetworkMode = NetworkMode.Never;
+			current.SetParent( GameObject, true );
+			current.LocalScale = scale;
+		}
+
+		current.WorldPosition = at;
+		return current;
+	}
+
+	protected override void OnDestroy()
+	{
+		if ( smoke.IsValid() ) smoke.Destroy();
+		if ( fire.IsValid() ) fire.Destroy();
+	}
+}

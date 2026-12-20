@@ -27,7 +27,34 @@ internal sealed class ModelGeometry
 	public List<Piece> Pieces { get; } = new();
 	public PedRig Rig { get; private set; }
 
-	public static ModelGeometry Build( GtaSaMount host, DffFile dff, string txd, IdeFile.ModelDef def, VehiclePart part = VehiclePart.All )
+	/// <summary>
+	/// Car panels that come in an intact and a damaged version (bonnet_ok / bonnet_dam, ...), by panel name, with the
+	/// atomic for each.
+	/// </summary>
+	internal static Dictionary<string, (RwAtomic Ok, RwAtomic Damaged)> Panels( DffFile dff )
+	{
+		var ok = new Dictionary<string, RwAtomic>( StringComparer.OrdinalIgnoreCase );
+		var dam = new Dictionary<string, RwAtomic>( StringComparer.OrdinalIgnoreCase );
+		foreach ( var atomic in dff.Atomics )
+		{
+			if ( atomic.Geometry < 0 || atomic.Geometry >= dff.Geometries.Count || atomic.Frame < 0 || atomic.Frame >= dff.Frames.Count ) continue;
+			var name = dff.Frames[atomic.Frame].Name.ToLowerInvariant();
+			if ( name.EndsWith( "_ok" ) ) ok[name[..^3]] = atomic;
+			else if ( name.EndsWith( "_dam" ) ) dam[name[..^4]] = atomic;
+		}
+		return ok.Keys.Where( dam.ContainsKey ).ToDictionary( k => k, k => (ok[k], dam[k]), StringComparer.OrdinalIgnoreCase );
+	}
+
+	/// <summary>Just the given atomics, in model space.</summary>
+	internal static ModelGeometry FromAtomics( GtaSaMount host, DffFile dff, IEnumerable<RwAtomic> atomics, string txd, IdeFile.ModelDef def )
+	{
+		var result = new ModelGeometry();
+		foreach ( var a in atomics )
+			result.AddGeometry( host, dff.Geometries[a.Geometry], dff.Frames[a.Frame].World, txd, def, def?.Kind == "vehicles", false );
+		return result;
+	}
+
+	public static ModelGeometry Build( GtaSaMount host, DffFile dff, string txd, IdeFile.ModelDef def, VehiclePart part = VehiclePart.All, ISet<string> without = null )
 	{
 		var result = new ModelGeometry();
 		var vehicle = def?.Kind == "vehicles";
@@ -35,10 +62,10 @@ internal sealed class ModelGeometry
 
 		var parts = part switch
 		{
-			VehiclePart.Body => VisibleParts( dff, vehicle, wheels: false ),
+			VehiclePart.Body => VisibleParts( dff, vehicle, wheels: false ).Where( x => without is null || !without.Contains( x.Item3 ) ).Select( x => (x.Item1, x.Item2) ),
 			VehiclePart.Wheel => WheelPart( dff ),
 			VehiclePart.Flash => FlashPart( dff ),
-			_ => VisibleParts( dff, vehicle, wheels: true ),
+			_ => VisibleParts( dff, vehicle, wheels: true ).Select( x => (x.Item1, x.Item2) ),
 		};
 
 		foreach ( var (geometry, world) in parts )
@@ -86,7 +113,7 @@ internal sealed class ModelGeometry
 		}
 	}
 
-	static IEnumerable<(RwGeometry, RwMatrix)> VisibleParts( DffFile dff, bool vehicle, bool wheels )
+	static IEnumerable<(RwGeometry, RwMatrix, string)> VisibleParts( DffFile dff, bool vehicle, bool wheels )
 	{
 		RwAtomic? wheel = null;
 
@@ -104,7 +131,7 @@ internal sealed class ModelGeometry
 				if ( !wheels ) continue;
 			}
 
-			yield return (dff.Geometries[atomic.Geometry], dff.Frames[atomic.Frame].World);
+			yield return (dff.Geometries[atomic.Geometry], dff.Frames[atomic.Frame].World, name);
 		}
 
 		if ( !wheels || wheel is not { } w ) yield break;
@@ -122,11 +149,11 @@ internal sealed class ModelGeometry
 
 			var world = frame.World;
 			if ( world.Pos.X < 0 ) world = world.Then( RwMatrix.FlipZ );
-			yield return (geometry, world.Then( wheelFrame.Local ));
+			yield return (geometry, world.Then( wheelFrame.Local ), "wheel");
 		}
 	}
 
-	void AddGeometry( GtaSaMount host, RwGeometry g, RwMatrix world, string txd, IdeFile.ModelDef def, bool vehicle, bool skinned )
+	internal void AddGeometry( GtaSaMount host, RwGeometry g, RwMatrix world, string txd, IdeFile.ModelDef def, bool vehicle, bool skinned )
 	{
 		if ( g.VertexCount == 0 || g.Triangles.Count == 0 ) return;
 

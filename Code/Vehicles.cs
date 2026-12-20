@@ -331,6 +331,7 @@ internal sealed class VehiclePrefabLoader( string model, string title, ContentRe
 		rigidbody.EnhancedCcd = true;
 
 		var chair = AddChair( go, sit, eye, exits );
+		go.AddComponent<GtaCarDamage>();
 
 		var car = go.Components.Create( carType );
 		Set( car, "Seat", chair );
