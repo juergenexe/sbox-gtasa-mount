@@ -318,6 +318,9 @@ public sealed class GtaVehicleAudio : Component, Component.ICollisionListener
 	}
 	[Rpc.Broadcast] void SetSiren( bool on ) => sirenOn = on;
 
+	/// <summary>Sirens on or off, for an AI driver (police chasing someone).</summary>
+	public void SirenOn( bool on ) { if ( on != sirenOn ) SetSiren( on ); }
+
 	void ICollisionListener.OnCollisionStart( Collision collision )
 	{
 		if ( !Networking.IsHost || sinceCrash < 0.2f ) return;

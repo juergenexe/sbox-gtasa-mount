@@ -27,8 +27,29 @@ public sealed class GtaPopulation : Component
 	GtaSaMount mount;
 	TimeUntil nextTick;
 
+	internal static GtaPopulation Instance { get; private set; }
+
+	/// <summary>A lane on a road the right distance from a player, out of sight: where police come from.</summary>
+	internal (Vector3 Position, Vector3 Forward, PathNetwork.Node Node, PathNetwork.Link Link)? RoadSpawn( Vector3 player )
+	{
+		if ( roads is null || PickNode( roads, player ) is not { } node ) return null;
+		var links = node.Links.Where( l => l.Lanes > 0 ).ToList();
+		if ( links.Count == 0 ) return null;
+		var link = Random.Shared.FromList( links );
+		var (position, forward) = GtaDriver.LanePoint( node, link, 0 );
+		return Ground( position ) is { } ground ? (ground, forward, node, link) : null;
+	}
+
+	/// <summary>A spot on a footpath the right distance from a player, out of sight.</summary>
+	internal Vector3? FootSpawn( Vector3 player ) =>
+		footpaths is not null && PickNode( footpaths, player ) is { } node ? Ground( ToWorld( node.Position ) ) : null;
+
+	/// <summary>Clone a mount prefab (loading it first if needed).</summary>
+	internal Task<GameObject> Spawn( string path, Transform at ) => Clone( path, at );
+
 	protected override void OnStart()
 	{
+		Instance = this;
 		mount = Sandbox.Mounting.Directory.Get( GtaSaMount.MountIdent ) as GtaSaMount;
 		var paths = mount?.Paths;
 		if ( paths is null ) return;
@@ -300,12 +321,15 @@ public sealed class GtaWalker : Component
 public sealed class GtaDriver : Component
 {
 	const float LaneWidth = 5f; // metres
-	const float CitySpeed = 13, HighwaySpeed = 24, CornerSpeed = 6; // metres a second
+	const float CitySpeed = 13, HighwaySpeed = 24, CornerSpeed = 6, ChaseSpeed = 26; // metres a second
 
 	public bool Abandoned { get; private set; }
 
 	/// <summary>A player got in: the car's theirs now, and the population leaves it alone.</summary>
 	public bool TakenByPlayer { get; private set; }
+
+	/// <summary>Police: drive straight at this instead of following the roads, then get out and go after it on foot.</summary>
+	public GameObject Chase { get; set; }
 
 	/// <summary>The ped at the wheel, when it's a real one sat in the seat.</summary>
 	public GtaPed Driver { get; set; }
@@ -411,7 +435,11 @@ public sealed class GtaDriver : Component
 
 		if ( realDriver && HasPedals )
 		{
-			DriveWithPedals();
+			// Sirens on while chasing (the engine has to be running first, so keep asking).
+			if ( Chase.IsValid() ) GetComponent<GtaVehicleAudio>()?.SirenOn( true );
+			// Police take the roads toward you, and only cut straight across once you're close.
+			if ( Chase.IsValid() && Chase.WorldPosition.Distance( WorldPosition ) < 45 * GtaConvert.Scale ) DriveAt( Chase );
+			else DriveWithPedals();
 			return;
 		}
 
@@ -489,17 +517,19 @@ public sealed class GtaDriver : Component
 			return;
 		}
 
-		var wanted = (to.Highway && from.Highway ? HighwaySpeed : CitySpeed) * GtaConvert.Scale;
+		var chasing = Chase.IsValid();
+		var wanted = (chasing ? ChaseSpeed : to.Highway && from.Highway ? HighwaySpeed : CitySpeed) * GtaConvert.Scale;
 		if ( NextLinkPreview() is { } next )
 		{
 			var turn = Vector3.Dot( segment, LanePoint( to, next, lane ).Forward );
-			if ( turn < 0.85f && toTarget.Length < 30 * GtaConvert.Scale ) wanted = MathF.Min( wanted, CornerSpeed * GtaConvert.Scale );
+			if ( turn < 0.85f && toTarget.Length < (chasing ? 40 : 30) * GtaConvert.Scale ) wanted = MathF.Min( wanted, (chasing ? 9 : CornerSpeed) * GtaConvert.Scale );
 		}
 
 		var ahead = Obstacle( MathF.Max( MathF.Abs( forwardSpeed ) * 1.6f, 8 * GtaConvert.Scale ) );
 		if ( ahead is { } distance )
 		{
-			wanted = MathF.Min( wanted, MathF.Max( 0, distance - 4 * GtaConvert.Scale ) * 1.2f );
+			// Police with the siren on push through rather than queue.
+			wanted = MathF.Min( wanted, MathF.Max( chasing ? 4 * GtaConvert.Scale : 0, distance - 4 * GtaConvert.Scale ) * 1.2f );
 			if ( blocked > (blockedByPlayer ? 1.5f : 4f) && GetComponent<GtaVehicleAudio>() is { } audio )
 			{
 				audio.Honk( Random.Shared.Float( 0.3f, 0.9f ) );
@@ -524,10 +554,68 @@ public sealed class GtaDriver : Component
 		else if ( error < -1.5f * GtaConvert.Scale && forwardSpeed > 0 ) brake = Math.Clamp( -error / (5 * GtaConvert.Scale), 0.2f, 1 );
 
 		// Wedged against something it doesn't see (a kerb, a lamp post): give up on this car after a while.
-		if ( wanted > 2 * GtaConvert.Scale && forwardSpeed < 0.5f * GtaConvert.Scale && ahead is null ) { if ( stuckFor > 12 ) Abandoned = true; }
+		if ( wanted > 2 * GtaConvert.Scale && forwardSpeed < 0.5f * GtaConvert.Scale && (ahead is null || chasing) )
+		{
+			if ( chasing && stuckFor > 4 ) { GetOut( Chase ); return; }
+			if ( stuckFor > 12 ) Abandoned = true;
+		}
 		else stuckFor = 0;
 
 		Pedals.Method.Invoke( Pedals.Car, [throttle, brake, steering, handbrake, false] );
+	}
+
+	TimeUntil reversing;
+	TimeSince notMoving;
+
+	/// <summary>Police driving: flat out at the target, round whatever's in the way, then out of the car when close.</summary>
+	void DriveAt( GameObject target )
+	{
+		var forward = WorldRotation.Forward.WithZ( 0 ).Normal;
+		var forwardSpeed = Vector3.Dot( body.Velocity, forward );
+		var toTarget = (target.WorldPosition - WorldPosition).WithZ( 0 );
+		var distance = toTarget.Length;
+
+		if ( distance < 14 * GtaConvert.Scale && MathF.Abs( forwardSpeed ) < 3 * GtaConvert.Scale )
+		{
+			GetOut( target );
+			return;
+		}
+
+		var heading = toTarget.Normal;
+		var yawError = MathF.Atan2( Vector3.Dot( Vector3.Cross( forward, heading ), Vector3.Up ), Vector3.Dot( forward, heading ) );
+		var wanted = Math.Clamp( (distance - 10 * GtaConvert.Scale) * 0.9f, 0, 32 * GtaConvert.Scale );
+		if ( MathF.Abs( yawError ) > 1 ) wanted = MathF.Min( wanted, 9 * GtaConvert.Scale );
+		if ( Obstacle( MathF.Max( MathF.Abs( forwardSpeed ) * 1.2f, 6 * GtaConvert.Scale ) ) is { } ahead && !blockedByPlayer )
+			wanted = MathF.Min( wanted, MathF.Max( 3 * GtaConvert.Scale, ahead * 0.8f ) );
+
+		// Up against something: back off for a moment, steering the other way.
+		if ( wanted > 2 * GtaConvert.Scale && MathF.Abs( forwardSpeed ) < 1 * GtaConvert.Scale ) { if ( notMoving > 1.5f ) { reversing = 1.5f; notMoving = 0; } }
+		else notMoving = 0;
+
+		var steering = Math.Clamp( -yawError * 2.5f, -1, 1 );
+		if ( !reversing )
+		{
+			Pedals.Method.Invoke( Pedals.Car, [0f, 1f, -steering, false, false] );
+			return;
+		}
+
+		float throttle = 0, brake = 0;
+		var error = wanted - forwardSpeed;
+		if ( error > 0 ) throttle = Math.Clamp( error / (4 * GtaConvert.Scale), 0.2f, 1 );
+		else if ( forwardSpeed > 1 * GtaConvert.Scale ) brake = Math.Clamp( -error / (5 * GtaConvert.Scale), 0.3f, 1 );
+		Pedals.Method.Invoke( Pedals.Car, [throttle, brake, steering, wanted < 0.5f && MathF.Abs( forwardSpeed ) < 1, wanted > 20 * GtaConvert.Scale] );
+	}
+
+	void GetOut( GameObject target )
+	{
+		Chase = null;
+		Pedals.Method.Invoke( Pedals.Car, [0f, 0f, 0f, true, false] );
+		if ( !Driver.IsValid() ) return;
+		var exit = seat?.ExitPoints?.Where( e => e.IsValid() ).OrderBy( e => e.WorldPosition.Distance( WorldPosition + WorldRotation.Left * 200 ) ).FirstOrDefault();
+		var ped = Driver;
+		ped.ExitSeat( exit?.WorldPosition );
+		GtaPed.Solid( ped.GameObject );
+		ped.Pursue = target;
 	}
 
 	PathNetwork.Link pending;
@@ -540,6 +628,15 @@ public sealed class GtaDriver : Component
 		var options = to.Links.Where( l => l.Lanes > 0 && l.To != from && !l.To.Boats && !l.To.EmergencyOnly ).ToList();
 		if ( options.Count == 0 ) options = to.Links.Where( l => l.Lanes > 0 ).ToList();
 		if ( options.Count == 0 ) return null;
+
+		// Police: whichever road heads most toward who they're after.
+		if ( Chase.IsValid() )
+		{
+			// Turning back the way it came is allowed, but only when everything else leads away.
+			var toward = (GtaPopulation.ToGta( Chase.WorldPosition ) - to.Position).WithZ( 0 ).Normal;
+			var all = to.Links.Where( l => l.Lanes > 0 && !l.To.Boats ).ToList();
+			return pending = all.OrderByDescending( l => Vector3.Dot( toward, (l.To.Position - to.Position).WithZ( 0 ).Normal ) - (l.To == from ? 1.2f : 0) ).First();
+		}
 
 		// Mostly carry on roughly straight; turn now and then.
 		var dir = (to.Position - from.Position).WithZ( 0 ).Normal;
@@ -648,6 +745,7 @@ public sealed class GtaCarjack : Component
 		// Out of the door on the player's side, and down on the road.
 		var exit = chair.ExitPoints?.Where( e => e.IsValid() ).OrderBy( e => e.WorldPosition.Distance( player.WorldPosition ) ).FirstOrDefault();
 		npc.ExitSeat( exit?.WorldPosition );
+		GtaPed.Solid( npc.GameObject );
 		var away = ((exit?.WorldPosition ?? npc.WorldPosition) - WorldPosition).WithZ( 0 ).Normal;
 		npc.Launch( away * 250 + Vector3.Up * 120 );
 		if ( npc is GtaPed ped ) ped.Jacked( player );

@@ -17,6 +17,19 @@ public sealed class GtaHud : Component
 	public static int Money { get; set; }
 	/// <summary>The local player's wanted level, 0 to 6.</summary>
 	public static int WantedLevel { get; set; }
+
+	/// <summary>Stars flash while the police have lost sight of the player, like the game's.</summary>
+	public static bool WantedFlashing { get; set; }
+
+	static string _message;
+	static TimeSince _sinceMessage = 100;
+
+	/// <summary>A big message in the middle of the screen for a few seconds ("wasted", "busted").</summary>
+	public static void ShowMessage( string text )
+	{
+		_message = text;
+		_sinceMessage = 0;
+	}
 	/// <summary>Radar overlays drawn into the map, such as gang territories: GTA area and colour.</summary>
 	public static List<(Vector2 Min, Vector2 Max, Color Color)> RadarAreas { get; } = new();
 	/// <summary>Radar blips for things other code wants shown: position and hud.txd icon name (or null for a dot).</summary>
@@ -87,6 +100,16 @@ public sealed class GtaHud : Component
 		DrawPlayerInfo( hud, assets, screen, s );
 		DrawRadar( hud, assets, camera, s, screen );
 		DrawNames( hud, assets, screen, s );
+		DrawMessage( hud, assets, screen, s );
+	}
+
+	void DrawMessage( Sandbox.Rendering.HudPainter hud, GtaHudAssets a, Vector2 screen, float s )
+	{
+		if ( _message is null || _sinceMessage > 4 ) return;
+		var alpha = Math.Clamp( (4 - _sinceMessage) / 0.6f, 0, 1 ) * Math.Clamp( _sinceMessage / 0.3f, 0, 1 );
+		var h = 46 * s;
+		var w = a.Pricedown.Measure( _message, h, 1 );
+		a.Pricedown.Draw( hud, _message, new Vector2( (screen.x - w) / 2, screen.y * 0.42f ), h, ((Color)new Color32( 190, 30, 30 )).WithAlpha( alpha ), 1, 2.2f * s );
 	}
 
 	// ----- player ------------------------------------------------------------------------------------------
@@ -217,7 +240,7 @@ public sealed class GtaHud : Component
 			var starW = a.Gothic.Measure( "]", starH );
 			for ( var i = 0; i < 6; i++ )
 			{
-				var lit = 5 - i < WantedLevel;
+				var lit = 5 - i < WantedLevel && !(WantedFlashing && Time.Now % 0.5f < 0.25f);
 				var x = right - (i + 1) * starW;
 				var color = lit ? StarColor : Color.Black.WithAlpha( 0.45f );
 				a.Gothic.Draw( hud, "]", new Vector2( x, y ), starH, color, 1, lit ? 1.2f * s : 0 );

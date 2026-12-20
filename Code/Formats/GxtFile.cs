@@ -148,3 +148,86 @@ public static class GangTurf
 		}
 	}
 }
+
+/// <summary>
+/// The pickups the game puts around the map, read from the mission script like the game does at the start:
+/// 032B creates a weapon pickup (model id, type, ammo, x, y, z) and 0213 any other pickup (model, type, x, y, z).
+/// A negative model is an index into the script's own list of object names (HEALTH, BODYARMOUR, BRIBE, ...).
+/// </summary>
+public static class ScmPickups
+{
+	public readonly record struct Pickup( int ModelId, string ModelName, int Type, int Ammo, Vector3 Position );
+
+	public static List<Pickup> Read( byte[] scm )
+	{
+		var names = ObjectNames( scm );
+		var found = new List<Pickup>();
+		var seen = new HashSet<(int, int, int)>();
+
+		for ( var i = 0; i + 40 < scm.Length; i++ )
+		{
+			var weapon = scm[i] == 0x2B && scm[i + 1] == 0x03;
+			var other = scm[i] == 0x13 && scm[i + 1] == 0x02;
+			if ( !weapon && !other ) continue;
+
+			var at = i + 2;
+			if ( Int( scm, ref at ) is not { } model || Int( scm, ref at ) is not { } type ) continue;
+			var ammo = 0;
+			if ( weapon )
+			{
+				if ( Int( scm, ref at ) is not { } rounds ) continue;
+				ammo = rounds;
+			}
+			if ( Float( scm, ref at ) is not { } x || Float( scm, ref at ) is not { } y || Float( scm, ref at ) is not { } z ) continue;
+
+			// Mission pickups made at the origin and moved later, and interiors (far up in the sky).
+			if ( MathF.Abs( x ) < 1 && MathF.Abs( y ) < 1 ) continue;
+			if ( z > 500 || MathF.Abs( x ) > 3000 || MathF.Abs( y ) > 3000 ) continue;
+			if ( !seen.Add( ((int)x, (int)y, model) ) ) continue;
+
+			var name = model < 0 && -model < names.Count ? names[-model].ToLowerInvariant() : null;
+			found.Add( new Pickup( model, name, type, ammo, new Vector3( x, y, z ) ) );
+		}
+		return found;
+	}
+
+	/// <summary>The script header's list of object names that negative model numbers refer to.</summary>
+	static List<string> ObjectNames( byte[] scm )
+	{
+		var names = new List<string>();
+		if ( scm.Length < 16 || scm[0] != 0x02 || scm[1] != 0x00 ) return names;
+		var segment = BitConverter.ToInt32( scm, 3 );
+		if ( segment < 0 || segment + 12 > scm.Length || scm[segment] != 0x02 ) return names;
+		var count = BitConverter.ToInt32( scm, segment + 8 );
+		for ( var i = 0; i < count && segment + 12 + (i + 1) * 24 <= scm.Length; i++ )
+		{
+			var start = segment + 12 + i * 24;
+			var end = Array.IndexOf<byte>( scm, 0, start, 24 );
+			names.Add( System.Text.Encoding.ASCII.GetString( scm, start, (end < 0 ? start + 24 : end) - start ) );
+		}
+		return names;
+	}
+
+	static int? Int( byte[] d, ref int at )
+	{
+		if ( at + 5 > d.Length ) return null;
+		int? v = d[at] switch
+		{
+			4 => (sbyte)d[at + 1],
+			5 => BitConverter.ToInt16( d, at + 1 ),
+			1 => BitConverter.ToInt32( d, at + 1 ),
+			_ => null,
+		};
+		if ( v is null ) return null;
+		at += d[at] switch { 4 => 2, 5 => 3, _ => 5 };
+		return v;
+	}
+
+	static float? Float( byte[] d, ref int at )
+	{
+		if ( at + 5 > d.Length || d[at] != 6 ) return null;
+		var f = BitConverter.ToSingle( d, at + 1 );
+		at += 5;
+		return float.IsFinite( f ) ? f : null;
+	}
+}

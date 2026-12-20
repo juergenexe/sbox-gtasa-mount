@@ -155,7 +155,7 @@ public sealed class GtaSaMount : BaseGameMount
 		// Mounting again starts over: lookups cached while nothing was indexed would otherwise stay "not found".
 		_content.Clear(); _models.Clear(); _modelsById.Clear(); _txdParents.Clear(); _ifpSources.Clear(); _moveNames.Clear();
 		_txds.Clear(); _textures.Clear(); _materials.Clear(); _ifps.Clear(); _rigs.Clear(); _moves.Clear();
-		_timeCycle = null; _fontWidths = null; _gxt = null; _zones = null; _paths = null; _trafficCars = null; _civilians = null; _turf = null; _carCols = null;
+		_timeCycle = null; _fontWidths = null; _gxt = null; _zones = null; _paths = null; _trafficCars = null; _civilians = null; _turf = null; _carCols = null; _pickups = null;
 
 		IndexArchives();
 		IndexLooseFiles();
@@ -378,6 +378,32 @@ public sealed class GtaSaMount : BaseGameMount
 	/// <summary>The game's paint colours, and the paint jobs each car comes in.</summary>
 	internal (List<Color> Palette, Dictionary<string, List<(int Primary, int Secondary)>> Cars) CarCols =>
 		_carCols ??= _files.TryGetValue( "data/carcols.dat", out var path ) ? CarColsFile.Parse( ReadText( path ) ) : (new(), new());
+
+	List<ScmPickups.Pickup> _pickups;
+
+	/// <summary>The weapons, health, armour and bribes the game places around the map (see <see cref="ScmPickups"/>).</summary>
+	internal List<ScmPickups.Pickup> Pickups
+	{
+		get
+		{
+			if ( _pickups is not null ) return _pickups;
+			_pickups = new();
+			if ( !_files.TryGetValue( "data/script/main.scm", out var scm ) ) return _pickups;
+			try { _pickups = ScmPickups.Read( _fs.ReadAllBytes( scm ).ToArray() ); }
+			catch ( Exception e ) { Log.Warning( $"[gtasa] Pickups: {e.Message}" ); }
+			return _pickups;
+		}
+	}
+
+	/// <summary>A model's name from its id in the .ide files.</summary>
+	internal string ModelName( int id ) => _modelsById.TryGetValue( id, out var def ) ? def.Model : null;
+
+	/// <summary>Where a model from the .ide files is served, or null.</summary>
+	internal string ModelPath( string model )
+	{
+		if ( model is null || !_models.TryGetValue( model, out var def ) ) return null;
+		return ResourcePath( def.Kind == "objects" ? $"objects/{def.Source}/{model}" : $"{def.Kind}/{model}", ".vmdl" );
+	}
 
 	List<(Vector3 Min, Vector3 Max, int Gang)> _turf;
 

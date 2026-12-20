@@ -203,9 +203,36 @@ public sealed class GtaPlayerBody : Component, Component.IDamageable.IEvents
 	}
 
 	/// <summary>Sandbox announces the death after making its corpse and before removing the player: swap it then.</summary>
+	TimeSince sinceOuch = 10;
+
+	/// <summary>CJ grunts and yells when he's hurt, in his own voice.</summary>
+	void Component.IDamageable.IEvents.OnDamaged( Component.IDamageable.DamageEvent e )
+	{
+		if ( !Controller.IsValid() || e.Victim != Controller.GameObject || sinceOuch < 0.45f ) return;
+		sinceOuch = 0;
+		Ouch();
+	}
+
+	[Rpc.Broadcast]
+	void Ouch()
+	{
+		var mount = Sandbox.Mounting.Directory.Get( GtaSaMount.MountIdent ) as GtaSaMount;
+		var lines = mount?.Voices?.PlayerPain;
+		if ( lines is not { Count: > 0 } || SoundFile.Load( Random.Shared.FromList( lines ) ) is not { } file ) return;
+		if ( voice.IsValid() && voice.IsPlaying ) voice.Stop();
+		voice = Sound.PlayFile( file );
+		if ( voice.IsValid() ) voice.Position = WorldPosition + Vector3.Up * 60;
+	}
+
+	SoundHandle voice;
+
 	void Component.IDamageable.IEvents.OnDied( Component.IDamageable.DeathEvent death )
 	{
-		if ( Controller.IsValid() && death.Victim == Controller.GameObject ) LeaveCorpse();
+		if ( !Controller.IsValid() || death.Victim != Controller.GameObject ) return;
+		LeaveCorpse();
+		Ouch();
+		if ( !Controller.IsProxy ) GtaHud.ShowMessage( "wasted" );
+		GtaWanted.Clear();
 	}
 
 	protected override void OnDestroy()

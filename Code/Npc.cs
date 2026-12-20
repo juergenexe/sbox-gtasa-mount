@@ -23,6 +23,15 @@ public sealed class GtaPed : BaseNpc
 	/// <summary>Set while something walks the ped along the game's footpaths: it drives the walk animation.</summary>
 	public Vector3? PathVelocity { get; set; }
 
+	/// <summary>Colliders back on for a ped that spawned in a car with them off (so it couldn't knock the car about).</summary>
+	public static void Solid( GameObject ped )
+	{
+		foreach ( var c in ped.GetComponentsInChildren<Collider>( true ) ) c.Enabled = true;
+	}
+
+	/// <summary>Police after someone: chases them instead of minding its own business.</summary>
+	public GameObject Pursue { get; set; }
+
 	/// <summary>What the ped is running from, if anything.</summary>
 	public GameObject Threat => Fear > 0 && scaredOf.IsValid() ? scaredOf : null;
 
@@ -139,6 +148,14 @@ public sealed class GtaPed : BaseNpc
 
 	protected override BaseSchedule SelectSchedule()
 	{
+		if ( Pursue.IsValid() )
+		{
+			attacker = null;
+			var follow = GetSchedule<FollowSchedule>();
+			follow.Target = Pursue;
+			return follow;
+		}
+
 		if ( attacker.IsValid() ) Scare( attacker, 1 );
 		attacker = null;
 
@@ -232,6 +249,7 @@ public sealed class GtaPed : BaseNpc
 
 	protected override void OnDamaged( IDamageable.DamageEvent e )
 	{
+		GtaWanted.Crime( e.Instigator, GetComponent<GtaCop>().IsValid() ? 2 : 1 );
 		attacker = e.Instigator;
 		Say( PainSounds );
 		hurt = true;
@@ -242,6 +260,9 @@ public sealed class GtaPed : BaseNpc
 	/// <summary>A last cry, then the engine leaves the body behind as a ragdoll.</summary>
 	protected override void OnDeath( IDamageable.DeathEvent death )
 	{
+		// Killing a cop brings more heat; anyone else gets you noticed. People drop the cash they had on them.
+		GtaWanted.Crime( death.Instigator, GetComponent<GtaCop>().IsValid() ? 3 : 1, extra: 1 );
+		if ( !GetComponent<GtaCop>().IsValid() ) GtaPickups.DropMoney( WorldPosition, Random.Shared.Int( 5, 60 ) );
 		Say( PainSounds );
 		base.OnDeath( death );
 	}

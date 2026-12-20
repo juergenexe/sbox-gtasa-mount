@@ -350,6 +350,8 @@ internal sealed class MapBuilder( GtaSaMount host, string resourcePath, string r
 		new GameObject( root, true, "players" ).AddComponent<GtaPlayers>();
 		new GameObject( root, true, "population" ).AddComponent<GtaPopulation>();
 		new GameObject( root, true, "gangs" ).AddComponent<GtaGangs>();
+		new GameObject( root, true, "pickups" ).AddComponent<GtaPickups>();
+		new GameObject( root, true, "police" ).AddComponent<GtaWanted>();
 
 		var clock = new GameObject( root, true, "time" ) { NetworkMode = NetworkMode.Object };
 		var cycle = clock.AddComponent<GtaTimeCycle>();

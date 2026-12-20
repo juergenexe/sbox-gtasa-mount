@@ -35,7 +35,17 @@ internal sealed class VoiceCasting( GtaSaMount host )
 	readonly ConcurrentDictionary<string, (SfxArchive.Bank Speech, SfxArchive.Bank Pain)> _cast = new( StringComparer.OrdinalIgnoreCase );
 
 	public (SfxArchive.Bank Speech, SfxArchive.Bank Pain) For( string model, bool female ) =>
-		_cast.GetOrAdd( model, _ => (Pick( SpeechPackage, model, female ), Pick( PainPackage, model, female )) );
+		_cast.GetOrAdd( model, _ => (Pick( SpeechPackage, model, female ), PainBank( female ? 1 : 2 )) );
+
+	/// <summary>
+	/// PAIN_A holds three voices, in the game's order: Carl's own grunts and screams, then a woman's, then a man's.
+	/// </summary>
+	public SfxArchive.Bank PainBank( int number ) =>
+		host.Sfx?.BanksIn( PainPackage ).FirstOrDefault( b => b.Number == number && b.Sounds.Count > 0 );
+
+	/// <summary>CJ's own pain sounds.</summary>
+	public List<string> PlayerPain => _playerPain ??= PainBank( 0 )?.Sounds.Select( s => GtaSaMount.ResourcePath( host.SoundPath( s ), ".vsnd" ) ).ToList() ?? new();
+	List<string> _playerPain;
 
 	SfxArchive.Bank Pick( string package, string model, bool female )
 	{
