@@ -289,7 +289,10 @@ public sealed class GtaSaMount : BaseGameMount
 		foreach ( var stats in GtaWeaponStats.All )
 		{
 			if ( !_models.TryGetValue( stats.Model, out var def ) || def.Kind != "weapons" ) continue;
-			if ( !_content.ContainsKey( $"{stats.Model}.dff" ) ) continue;
+			if ( !_content.TryGetValue( $"{stats.Model}.dff", out var source ) ) continue;
+
+			if ( !stats.Melee )
+				add( ResourceType.Model, $"weapons/{stats.Model}_flash", new GtaModelLoader( source, def.Txd, def, VehiclePart.Flash ) );
 
 			var prefab = new WeaponPrefabLoader( stats );
 			prefab.Tags.Add( "weapon" );

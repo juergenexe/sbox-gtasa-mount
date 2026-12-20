@@ -93,9 +93,9 @@ internal sealed class GtaModelLoader( ContentRef source, string txd, IdeFile.Mod
 		}
 
 		var size = BBox.FromPoints( allPoints ).Size;
-		if ( part == VehiclePart.Wheel )
+		if ( part is VehiclePart.Wheel or VehiclePart.Flash )
 		{
-			// Wheels are drawn only: the car finds the ground with traces.
+			// Wheels and muzzle flashes are drawn only: the car finds the ground with traces.
 		}
 		else if ( rig is not null )
 		{

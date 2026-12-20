@@ -11,7 +11,7 @@ namespace GtaSa;
 internal static class VehicleSoundBanks
 {
 	public const int Horns = 67;     // 1-9 car and truck horns, 10-11 sirens
-	public const int Crashes = 136;  // 34-35 light, 73-75 heavy, 68 the biggest
+	public const int Crashes = 32;  // the collisions bank: 20-28 are car impacts (colcar01 to colcar12)
 	public const int Mechanical = 131; // 24-25 tyre squeal, 31-36 doors closing, 37 engine start
 
 	static readonly Dictionary<string, int> Engines = Build( new()
@@ -88,8 +88,8 @@ internal static class VehicleSoundBanks
 		audio.Skid = Path( Mechanical, 24 );
 		audio.Start = Path( Mechanical, 37 );
 		audio.Door = Path( Mechanical, 31 + hash % 6 );
-		audio.LightCrashes = [Path( Crashes, 34 ), Path( Crashes, 35 )];
-		audio.HeavyCrashes = [Path( Crashes, 73 ), Path( Crashes, 74 ), Path( Crashes, 75 )];
+		audio.LightCrashes = [Path( Crashes, 20 ), Path( Crashes, 21 ), Path( Crashes, 22 )];
+		audio.HeavyCrashes = [Path( Crashes, 23 ), Path( Crashes, 24 ), Path( Crashes, 25 ), Path( Crashes, 26 ), Path( Crashes, 27 ), Path( Crashes, 28 )];
 	}
 }
 

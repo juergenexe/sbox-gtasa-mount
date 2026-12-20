@@ -37,6 +37,7 @@ internal sealed class ModelGeometry
 		{
 			VehiclePart.Body => VisibleParts( dff, vehicle, wheels: false ),
 			VehiclePart.Wheel => WheelPart( dff ),
+			VehiclePart.Flash => FlashPart( dff ),
 			_ => VisibleParts( dff, vehicle, wheels: true ),
 		};
 
@@ -71,6 +72,20 @@ internal sealed class ModelGeometry
 		}
 	}
 
+	const string FlashFrame = "gunflash";
+
+	/// <summary>A gun's muzzle flash, where it sits on the gun.</summary>
+	static IEnumerable<(RwGeometry, RwMatrix)> FlashPart( DffFile dff )
+	{
+		foreach ( var atomic in dff.Atomics )
+		{
+			if ( atomic.Geometry < 0 || atomic.Geometry >= dff.Geometries.Count ) continue;
+			if ( atomic.Frame < 0 || atomic.Frame >= dff.Frames.Count ) continue;
+			if ( dff.Frames[atomic.Frame].Name.Equals( FlashFrame, StringComparison.OrdinalIgnoreCase ) )
+				yield return (dff.Geometries[atomic.Geometry], dff.Frames[atomic.Frame].World);
+		}
+	}
+
 	static IEnumerable<(RwGeometry, RwMatrix)> VisibleParts( DffFile dff, bool vehicle, bool wheels )
 	{
 		RwAtomic? wheel = null;
@@ -81,7 +96,7 @@ internal sealed class ModelGeometry
 			if ( atomic.Frame < 0 || atomic.Frame >= dff.Frames.Count ) continue;
 
 			var name = dff.Frames[atomic.Frame].Name.ToLowerInvariant();
-			if ( name.EndsWith( "_dam" ) || name.EndsWith( "_vlo" ) ) continue;
+			if ( name.EndsWith( "_dam" ) || name.EndsWith( "_vlo" ) || name == FlashFrame ) continue;
 
 			if ( vehicle && name == "wheel" )
 			{
@@ -216,7 +231,8 @@ internal sealed class ModelGeometry
 
 /// <summary>Materials for RenderWare materials, cached on the mount so the map and models share them.</summary>
 /// <summary>Which part of a vehicle .dff to build: everything, the body without wheels, or one wheel.</summary>
-internal enum VehiclePart { All, Body, Wheel }
+/// <summary>Which part of a .dff to build. Flash is a gun's muzzle flash, which the game shows only while firing.</summary>
+internal enum VehiclePart { All, Body, Wheel, Flash }
 
 internal static class GtaMaterials
 {
