@@ -274,7 +274,9 @@ internal static class GtaMaterials
 		var key = $"{txd}/{m.Texture}/{tint.r:0.00},{tint.g:0.00},{tint.b:0.00},{tint.a:0.00}/{roughness:0.00}/{prelight:0.0}";
 		return host.GetMaterial( key, () =>
 		{
-			var name = $"gtasa/materials/{txd}/{m.Texture ?? "untextured"}_{Stable( key ):x8}.vmat";
+			// The paint placeholders are marked in the name, so each car can paint its own copies (see GtaCarPaint).
+			var paint = !vehicle ? "" : (m.R, m.G, m.B) switch { (60, 255, 0) => "paint1_", (255, 0, 175) => "paint2_", _ => "" };
+			var name = $"gtasa/materials/{txd}/{m.Texture ?? "untextured"}_{paint}{Stable( key ):x8}.vmat";
 			var material = Material.Create( name, "shaders/gtasa.shader" );
 			if ( material is null ) return null;
 

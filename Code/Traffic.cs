@@ -45,8 +45,8 @@ public sealed class GtaPopulation : Component
 		nextTick = 0.4f;
 
 		var players = Scene.GetAllComponents<PlayerController>().Select( p => p.WorldPosition ).ToList();
-		Cull( peds, players );
-		Cull( cars, players );
+		Cull( peds, players, Scene.Camera );
+		Cull( cars, players, Scene.Camera );
 		if ( players.Count == 0 ) return;
 
 		if ( spawning ) return;
@@ -78,18 +78,27 @@ public sealed class GtaPopulation : Component
 			if ( go.IsValid() ) go.Destroy();
 	}
 
-	static void Cull( List<GameObject> list, List<Vector3> players )
+	static void Cull( List<GameObject> list, List<Vector3> players, CameraComponent camera )
 	{
 		list.RemoveAll( go => !go.IsValid() );
 		foreach ( var go in list.ToList() )
 		{
-			// Anything a player has taken over (a car they got into) stays theirs.
-			if ( go.GetComponent<GtaDriver>() is { Abandoned: true } ) { list.Remove( go ); continue; }
+			// A car a player has taken (got into, or jacked) stays theirs.
+			var driver = go.GetComponent<GtaDriver>();
+			if ( driver is { TakenByPlayer: true } ) { list.Remove( go ); continue; }
 
-			var near = players.Any( p => p.Distance( go.WorldPosition ) < Gone * GtaConvert.Scale );
-			if ( !near ) { list.Remove( go ); go.Destroy(); }
+			var distance = players.Count == 0 ? float.MaxValue : players.Min( p => p.Distance( go.WorldPosition ) );
+			var gone = distance > Gone * GtaConvert.Scale;
+
+			// Traffic that gave up (wedged, burnt out, lost its driver) goes as soon as nobody's looking at it.
+			if ( driver is { Abandoned: true } && distance > 40 * GtaConvert.Scale && !InView( camera, go.WorldPosition ) ) gone = true;
+
+			if ( gone ) { list.Remove( go ); go.Destroy(); }
 		}
 	}
+
+	static bool InView( CameraComponent camera, Vector3 at ) =>
+		camera.IsValid() && Vector3.Dot( (at - camera.WorldPosition).Normal, camera.WorldRotation.Forward ) > 0.5f;
 
 	/// <summary>A node at the right distance from a player, and out of sight if it's close enough to see.</summary>
 	PathNetwork.Node PickNode( NodeGrid grid, Vector3 player )
@@ -160,9 +169,26 @@ public sealed class GtaPopulation : Component
 
 		var driver = go.AddComponent<GtaDriver>();
 		driver.Begin( node, link );
-		GtaDriver.SeatDriver( go, Random.Shared.FromList( mount.Civilians ) );
+		go.AddComponent<GtaCarjack>();
 		if ( Networking.IsActive ) go.NetworkSpawn();
 		cars.Add( go );
+
+		// A real ped at the wheel, working the car's own pedals and steering. Without Sandbox's car (or if the ped
+		// can't sit), a stand-in in the sitting pose, and the car is steered by hand.
+		var pedModel = Random.Shared.FromList( mount.Civilians );
+		var ped = await Clone( GtaSaMount.ResourcePath( $"entities/npcs/gtasa_{pedModel}", ".prefab" ), new Transform( ground + Vector3.Up * 600 ) );
+		if ( !go.IsValid() ) { ped?.Destroy(); return; }
+		// Not inside the car's body even for a frame: physics would throw the two apart.
+		foreach ( var c in ped?.GetComponentsInChildren<Collider>() ?? [] ) c.Enabled = false;
+		var npc = ped?.GetComponent<GtaPed>();
+		var chair = go.GetComponentInChildren<BaseChair>();
+		if ( npc.IsValid() && chair.IsValid() && driver.HasPedals )
+		{
+			if ( Networking.IsActive ) ped.NetworkSpawn();
+			if ( npc.EnterSeat( chair ) ) { driver.Driver = npc; return; }
+		}
+		ped?.Destroy();
+		GtaDriver.SeatDriver( go, pedModel );
 	}
 }
 
@@ -262,6 +288,31 @@ public sealed class GtaDriver : Component
 
 	public bool Abandoned { get; private set; }
 
+	/// <summary>A player got in: the car's theirs now, and the population leaves it alone.</summary>
+	public bool TakenByPlayer { get; private set; }
+
+	/// <summary>The ped at the wheel, when it's a real one sat in the seat.</summary>
+	public GtaPed Driver { get; set; }
+
+	/// <summary>Sandbox's car: driven through its own controls, like a player would.</summary>
+	public bool HasPedals => Pedals.Method is not null;
+
+	(Component Car, MethodDescription Method) pedals;
+	(Component Car, MethodDescription Method) Pedals
+	{
+		get
+		{
+			if ( pedals.Car.IsValid() ) return pedals;
+			foreach ( var c in Components.GetAll() )
+			{
+				if ( c.GetType().Name != "FourWheelVehicle" ) continue;
+				var method = Game.TypeLibrary.GetType( c.GetType() )?.Methods.FirstOrDefault( m => m.Name == "SetDriverInput" );
+				if ( method is not null ) return pedals = (c, method);
+			}
+			return default;
+		}
+	}
+
 	PathNetwork.Node from, to;
 	PathNetwork.Link link;
 	int lane;
@@ -272,6 +323,7 @@ public sealed class GtaDriver : Component
 	Vector3 expected;
 	TimeUntil resume;
 	TimeSince blocked;
+	bool blockedByPlayer;
 
 	public void Begin( PathNetwork.Node node, PathNetwork.Link first )
 	{
@@ -312,19 +364,38 @@ public sealed class GtaDriver : Component
 		seat = GetComponentInChildren<BaseChair>();
 		driver = seat?.SeatPosition?.Children.FirstOrDefault( c => c.Name == "driver" );
 		speed = CitySpeed * 0.5f;
-		if ( GetComponent<GtaVehicleAudio>() is { } audio ) audio.AiDriving = true;
+		stuckFor = 0;
+		blocked = 0;
+		if ( !Driver.IsValid() && GetComponent<GtaVehicleAudio>() is { } audio ) audio.AiDriving = true;
+	}
+
+	protected override void OnDestroy()
+	{
+		// The car went (out of range, or removed): its driver goes with it, unless they got out.
+		if ( Driver.IsValid() && Driver.IsSeated && Driver.Seat == seat ) Driver.GameObject.Destroy();
 	}
 
 	protected override void OnFixedUpdate()
 	{
-		if ( IsProxy || Abandoned || !body.IsValid() || to is null ) return;
+		if ( IsProxy ) return;
+		if ( seat.IsValid() && seat.GetOccupant().IsValid() ) TakenByPlayer = true;
+		if ( Abandoned || !body.IsValid() || to is null ) return;
 
-		// A player got in: the AI driver is out of a job.
-		if ( seat.IsValid() && seat.GetOccupant().IsValid() )
+		// A player got in, or the driver is gone (pulled out, killed): the AI is out of a job.
+		var realDriver = Driver.IsValid() && Driver.IsSeated && Driver.Seat == seat;
+		var playerIn = seat.IsValid() && seat.GetOccupant().IsValid();
+		if ( playerIn || (Driver is not null && !realDriver) )
 		{
 			Abandoned = true;
+			TakenByPlayer = playerIn;
 			if ( GetComponent<GtaVehicleAudio>() is { } audio ) audio.AiDriving = false;
 			if ( driver.IsValid() ) driver.Destroy();
+			return;
+		}
+
+		if ( realDriver && HasPedals )
+		{
+			DriveWithPedals();
 			return;
 		}
 
@@ -358,7 +429,12 @@ public sealed class GtaDriver : Component
 		if ( ahead is { } distance )
 		{
 			wanted = MathF.Min( wanted, MathF.Max( 0, distance - 4 * GtaConvert.Scale ) * 1.2f );
-			if ( blocked > 4 && GetComponent<GtaVehicleAudio>() is { } audio ) { audio.Honk( 0.4f ); blocked = 0; }
+			// Stood in front of: a couple of seconds' patience, then the horn, again and again.
+			if ( blocked > (blockedByPlayer ? 1.5f : 4f) && GetComponent<GtaVehicleAudio>() is { } audio )
+			{
+				audio.Honk( Random.Shared.Float( 0.3f, 0.9f ) );
+				blocked = Random.Shared.Float( -1.5f, 0 );
+			}
 		}
 		else blocked = 0;
 
@@ -374,6 +450,68 @@ public sealed class GtaDriver : Component
 		var drive = forward * speed;
 		body.Velocity = drive.WithZ( velocity.z );
 		expected = body.Velocity;
+	}
+
+	TimeSince stuckFor;
+
+	/// <summary>
+	/// The same route-following as below, but through the car's accelerator, brake and steering wheel, so the
+	/// car's own physics, tyres, sounds and damage all behave as when a player drives it.
+	/// </summary>
+	void DriveWithPedals()
+	{
+		var forward = WorldRotation.Forward.WithZ( 0 ).Normal;
+		var forwardSpeed = Vector3.Dot( body.Velocity, forward );
+
+		var (target, _) = LanePoint( to, NextLinkPreview() ?? link, lane );
+		var (_, segment) = LanePoint( from, link, lane );
+		var toTarget = (target - WorldPosition).WithZ( 0 );
+
+		if ( toTarget.Length < 6 * GtaConvert.Scale || Vector3.Dot( toTarget, segment ) < 0 )
+		{
+			Advance();
+			return;
+		}
+
+		var wanted = (to.Highway && from.Highway ? HighwaySpeed : CitySpeed) * GtaConvert.Scale;
+		if ( NextLinkPreview() is { } next )
+		{
+			var turn = Vector3.Dot( segment, LanePoint( to, next, lane ).Forward );
+			if ( turn < 0.85f && toTarget.Length < 30 * GtaConvert.Scale ) wanted = MathF.Min( wanted, CornerSpeed * GtaConvert.Scale );
+		}
+
+		var ahead = Obstacle( MathF.Max( MathF.Abs( forwardSpeed ) * 1.6f, 8 * GtaConvert.Scale ) );
+		if ( ahead is { } distance )
+		{
+			wanted = MathF.Min( wanted, MathF.Max( 0, distance - 4 * GtaConvert.Scale ) * 1.2f );
+			if ( blocked > (blockedByPlayer ? 1.5f : 4f) && GetComponent<GtaVehicleAudio>() is { } audio )
+			{
+				audio.Honk( Random.Shared.Float( 0.3f, 0.9f ) );
+				blocked = Random.Shared.Float( -1.5f, 0 );
+			}
+		}
+		else blocked = 0;
+
+		// Aim at the lane a little ahead of the car rather than at the node, so it holds its lane on long roads.
+		var along = Vector3.Dot( WorldPosition - LanePoint( from, link, lane ).Position, segment );
+		var lookAhead = LanePoint( from, link, lane ).Position + segment * (along + MathF.Max( 8 * GtaConvert.Scale, MathF.Abs( forwardSpeed ) * 0.8f ));
+		var aim = Vector3.Dot( toTarget, segment ) < 12 * GtaConvert.Scale ? target : lookAhead;
+		var heading = (aim - WorldPosition).WithZ( 0 ).Normal;
+		var yawError = MathF.Atan2( Vector3.Dot( Vector3.Cross( forward, heading ), Vector3.Up ), Vector3.Dot( forward, heading ) );
+		var steering = Math.Clamp( -yawError * 2.2f, -1, 1 );
+
+		float throttle = 0, brake = 0;
+		var handbrake = false;
+		var error = wanted - forwardSpeed;
+		if ( wanted < 0.5f * GtaConvert.Scale && MathF.Abs( forwardSpeed ) < 1 * GtaConvert.Scale ) handbrake = true;
+		else if ( error > 0 ) throttle = Math.Clamp( error / (4 * GtaConvert.Scale), 0.15f, 1 ) * (MathF.Abs( yawError ) > 0.6f ? 0.5f : 1);
+		else if ( error < -1.5f * GtaConvert.Scale && forwardSpeed > 0 ) brake = Math.Clamp( -error / (5 * GtaConvert.Scale), 0.2f, 1 );
+
+		// Wedged against something it doesn't see (a kerb, a lamp post): give up on this car after a while.
+		if ( wanted > 2 * GtaConvert.Scale && forwardSpeed < 0.5f * GtaConvert.Scale && ahead is null ) { if ( stuckFor > 12 ) Abandoned = true; }
+		else stuckFor = 0;
+
+		Pedals.Method.Invoke( Pedals.Car, [throttle, brake, steering, handbrake, false] );
 	}
 
 	PathNetwork.Link pending;
@@ -419,8 +557,22 @@ public sealed class GtaDriver : Component
 		var forward = WorldRotation.Forward;
 		// Only what moves: other cars, players and people. The road and the kerbs are the lane's business.
 		var tr = Scene.Trace.Ray( nose, nose + forward * range ).Radius( 24 )
-			.IgnoreGameObjectHierarchy( GameObject ).WithAnyTags( "removable", "player", "npc" ).Run();
-		return tr.Hit ? tr.Distance : null;
+			.IgnoreGameObjectHierarchy( GameObject ).WithAnyTags( "removable", "npc" ).Run();
+		float? nearest = tr.Hit ? tr.Distance : null;
+		blockedByPlayer = false;
+
+		// Players have no collider to trace against (the controller moves without one), so look for them directly.
+		var halfWidth = MathF.Max( bounds.Size.y * 0.5f, 40 ) + 20;
+		foreach ( var player in Scene.GetAllComponents<PlayerController>() )
+		{
+			var offset = player.WorldPosition - nose;
+			var along = Vector3.Dot( offset, forward );
+			if ( along < -40 || along > range ) continue;
+			if ( MathF.Abs( Vector3.Dot( offset, WorldRotation.Right ) ) > halfWidth || MathF.Abs( offset.z ) > 120 ) continue;
+			var d = MathF.Max( along, 0 );
+			if ( nearest is null || d < nearest ) { nearest = d; blockedByPlayer = true; }
+		}
+		return nearest;
 	}
 }
 
@@ -439,5 +591,53 @@ public sealed class GtaSittingPose : Component
 	{
 		if ( GetComponent<SkinnedModelRenderer>() is { Animation.IsValid: true } r )
 			r.Animation.Parameters.Set( PedGraphLoader.Seated, true );
+	}
+}
+
+/// <summary>
+/// Pulling a driver out of their car, like the game's carjack: press Use on a car someone else is driving and they're
+/// dragged out and thrown down, then you're in their seat.
+/// </summary>
+public sealed class GtaCarjack : Component
+{
+	TimeSince sinceJack = 10;
+
+	protected override void OnUpdate()
+	{
+		if ( !Input.Pressed( "use" ) || sinceJack < 2 ) return;
+		var me = Scene.GetAllComponents<PlayerController>().FirstOrDefault( p => !p.IsProxy );
+		if ( !me.IsValid() || me.WorldPosition.Distance( WorldPosition ) > 300 ) return;
+
+		var chair = GetComponentInChildren<BaseChair>();
+		if ( !chair.IsValid() || chair.GetOccupant().IsValid() || !chair.GetOccupant<Sandbox.Npcs.BaseNpc>().IsValid() ) return;
+
+		// Looking at this car.
+		var camera = Scene.Camera;
+		if ( !camera.IsValid() ) return;
+		var tr = Scene.Trace.Ray( camera.WorldPosition, camera.WorldPosition + camera.WorldRotation.Forward * 600 ).IgnoreGameObjectHierarchy( me.GameObject ).Run();
+		if ( !tr.Hit || tr.GameObject?.Root != GameObject.Root ) return;
+
+		sinceJack = 0;
+		Jack( me.GameObject );
+	}
+
+	[Rpc.Host]
+	async void Jack( GameObject player )
+	{
+		var chair = GetComponentInChildren<BaseChair>();
+		var npc = chair?.GetOccupant<Sandbox.Npcs.BaseNpc>();
+		var controller = player?.GetComponent<PlayerController>();
+		if ( !npc.IsValid() || !controller.IsValid() ) return;
+
+		// Out of the door on the player's side, and down on the road.
+		var exit = chair.ExitPoints?.Where( e => e.IsValid() ).OrderBy( e => e.WorldPosition.Distance( player.WorldPosition ) ).FirstOrDefault();
+		npc.ExitSeat( exit?.WorldPosition );
+		var away = ((exit?.WorldPosition ?? npc.WorldPosition) - WorldPosition).WithZ( 0 ).Normal;
+		npc.Launch( away * 250 + Vector3.Up * 120 );
+		if ( npc is GtaPed ped ) ped.Jacked( player );
+		if ( GetComponent<GtaVehicleAudio>() is { } audio ) audio.AiDriving = false;
+
+		await Task.DelaySeconds( 0.5f );
+		if ( chair.IsValid() && controller.IsValid() && !chair.IsOccupied ) chair.Sit( controller );
 	}
 }

@@ -155,7 +155,7 @@ public sealed class GtaSaMount : BaseGameMount
 		// Mounting again starts over: lookups cached while nothing was indexed would otherwise stay "not found".
 		_content.Clear(); _models.Clear(); _modelsById.Clear(); _txdParents.Clear(); _ifpSources.Clear(); _moveNames.Clear();
 		_txds.Clear(); _textures.Clear(); _materials.Clear(); _ifps.Clear(); _rigs.Clear(); _moves.Clear();
-		_timeCycle = null; _fontWidths = null; _gxt = null; _zones = null; _paths = null; _trafficCars = null; _civilians = null; _turf = null;
+		_timeCycle = null; _fontWidths = null; _gxt = null; _zones = null; _paths = null; _trafficCars = null; _civilians = null; _turf = null; _carCols = null;
 
 		IndexArchives();
 		IndexLooseFiles();
@@ -372,6 +372,12 @@ public sealed class GtaSaMount : BaseGameMount
 	internal List<string> PedsOfType( string pedType ) => _models.Values
 		.Where( d => d.Kind == "peds" && string.Equals( d.PedType, pedType, StringComparison.OrdinalIgnoreCase ) && _content.ContainsKey( $"{d.Model}.dff" ) )
 		.Select( d => d.Model.ToLowerInvariant() ).Distinct().OrderBy( m => m ).ToList();
+
+	(List<Color> Palette, Dictionary<string, List<(int Primary, int Secondary)>> Cars)? _carCols;
+
+	/// <summary>The game's paint colours, and the paint jobs each car comes in.</summary>
+	internal (List<Color> Palette, Dictionary<string, List<(int Primary, int Secondary)>> Cars) CarCols =>
+		_carCols ??= _files.TryGetValue( "data/carcols.dat", out var path ) ? CarColsFile.Parse( ReadText( path ) ) : (new(), new());
 
 	List<(Vector3 Min, Vector3 Max, int Gang)> _turf;
 

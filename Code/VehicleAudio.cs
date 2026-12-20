@@ -179,7 +179,8 @@ public sealed class GtaVehicleAudio : Component, Component.ICollisionListener
 			throttle = Read( "ThrottleDown", false );
 			reversing = Read( "Reversing", false );
 			gear = Read( "Gear", 0 );
-			skidSpeed = Read( "SkidSpeed", 0f );
+			// With nobody on the pedals the car brakes its wheels while traffic pushes it along, which it reports as a skid.
+			skidSpeed = occupant.IsValid() ? Read( "SkidSpeed", 0f ) : MathF.Abs( Vector3.Dot( velocity, WorldRotation.Right ) );
 		}
 		else
 		{

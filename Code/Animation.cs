@@ -103,7 +103,15 @@ internal static class AnimSampler
 		{
 			var index = track.BoneId >= 0 ? rig.IndexOfId( track.BoneId ) : -1;
 			if ( index < 0 ) index = rig.Bones.FindIndex( b => b.Name.Equals( track.Name, StringComparison.OrdinalIgnoreCase ) );
-			if ( index >= 0 ) tracks[index] ??= track;
+			if ( index < 0 ) continue;
+
+			// The player's 301/302 sit on the upper arms as shoulder muscles; on every other ped they're on the
+			// chest, and the animations' tracks for them are made for that. Played on the player they'd pull the
+			// shoulders out of shape, so the player's stay where the arm carries them.
+			var bone = rig.Bones[index];
+			if ( bone.Id is 301 or 302 && bone.Parent >= 0 && rig.Bones[bone.Parent].Id is 22 or 32 or 23 or 33 ) continue;
+
+			tracks[index] ??= track;
 		}
 
 		var conjugate = UsesConjugate( rig, tracks );

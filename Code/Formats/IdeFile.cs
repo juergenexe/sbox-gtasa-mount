@@ -177,3 +177,41 @@ public static class AnimGroupFile
 		return groups;
 	}
 }
+
+/// <summary>
+/// data/carcols.dat: the colour table ("col"), and each car's possible paint jobs as pairs of indices into it
+/// ("car"; "car4" lists four colours per job, of which the first two are the body's).
+/// </summary>
+public static class CarColsFile
+{
+	public static (List<Color> Palette, Dictionary<string, List<(int Primary, int Secondary)>> Cars) Parse( string text )
+	{
+		var palette = new List<Color>();
+		var cars = new Dictionary<string, List<(int, int)>>( StringComparer.OrdinalIgnoreCase );
+		string section = null;
+
+		foreach ( var raw in text.Split( '\n' ) )
+		{
+			var line = raw;
+			var hash = line.IndexOf( '#' );
+			if ( hash >= 0 ) line = line[..hash];
+			line = line.Trim();
+			if ( line.Length == 0 ) continue;
+			if ( line is "col" or "car" or "car4" ) { section = line; continue; }
+			if ( line == "end" ) { section = null; continue; }
+
+			var parts = line.Split( new[] { ',', ' ', '\t', '.' }, StringSplitOptions.RemoveEmptyEntries );
+			if ( section == "col" && parts.Length >= 3 && byte.TryParse( parts[0], out var r ) && byte.TryParse( parts[1], out var g ) && byte.TryParse( parts[2], out var b ) )
+				palette.Add( new Color( r / 255f, g / 255f, b / 255f ) );
+			else if ( section is "car" or "car4" && parts.Length >= 3 )
+			{
+				var step = section == "car4" ? 4 : 2;
+				var jobs = new List<(int, int)>();
+				for ( var i = 1; i + 1 < parts.Length; i += step )
+					if ( int.TryParse( parts[i], out var a ) && int.TryParse( parts[i + 1], out var c ) ) jobs.Add( (a, c) );
+				if ( jobs.Count > 0 ) cars[parts[0]] = jobs;
+			}
+		}
+		return (palette, cars);
+	}
+}

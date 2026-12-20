@@ -86,7 +86,8 @@ public sealed class GtaPlayerBody : Component
 
 		Skin = ped;
 		body.Model = model;
-		body.LocalPosition = Vector3.Up * PedPrefabLoader.FootLift( model );
+		footLift = PedPrefabLoader.FootLift( model );
+		body.LocalPosition = Vector3.Up * footLift;
 		body.Animation.Graph = Graph.Load( GtaSaMount.ResourcePath( GtaSaMount.GraphPath( ped ), ".ag" ) );
 	}
 
@@ -119,11 +120,26 @@ public sealed class GtaPlayerBody : Component
 		if ( delta.Length > 2000 ) delta = Vector3.Zero; // teleported
 		velocity = velocity.LerpTo( delta, MathF.Min( 1, Time.Delta * 10 ) );
 
-		var driving = playerType?.GetProperty( "IsDriving" )?.GetValue( player ) is true;
+		// In a seat (a car's, or any chair): sat in the game's pose, on the seat, facing the way it does.
+		if ( sinceSeatCheck > 0.25f )
+		{
+			sinceSeatCheck = 0;
+			seat = Scene.GetAllComponents<BaseChair>().FirstOrDefault( c => c.GetOccupant() == Controller );
+		}
+		var driving = seat.IsValid() && seat.GetOccupant() == Controller;
 		var falling = !driving && !Controller.IsOnGround && velocity.z < -120;
 
-		var yaw = Controller.Renderer.IsValid() ? Controller.Renderer.WorldRotation.Yaw() : Controller.EyeAngles.yaw;
-		body.WorldRotation = Rotation.FromYaw( yaw );
+		if ( driving && seat.SeatPosition.IsValid() )
+		{
+			body.WorldPosition = seat.SeatPosition.WorldPosition + seat.SeatPosition.WorldRotation.Up * 6;
+			body.WorldRotation = seat.SeatPosition.WorldRotation;
+		}
+		else
+		{
+			body.LocalPosition = Vector3.Up * footLift;
+			var yaw = Controller.Renderer.IsValid() ? Controller.Renderer.WorldRotation.Yaw() : Controller.EyeAngles.yaw;
+			body.WorldRotation = Rotation.FromYaw( yaw );
+		}
 
 		if ( body.Animation.IsValid )
 		{
@@ -135,6 +151,10 @@ public sealed class GtaPlayerBody : Component
 		// Our own body only shows in third person; in first person it still casts its shadow.
 		body.RenderType = local && !Controller.ThirdPerson ? ModelRenderer.ShadowRenderType.ShadowsOnly : ModelRenderer.ShadowRenderType.On;
 	}
+
+	BaseChair seat;
+	TimeSince sinceSeatCheck = 1;
+	float footLift;
 
 	protected override void OnPreRender()
 	{

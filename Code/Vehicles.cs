@@ -296,6 +296,7 @@ internal sealed class VehiclePrefabLoader( string model, string title, ContentRe
 			else
 				await BuildOwnCar( go, body, corners.Select( c => c.Value ).ToArray(), seatObject, sit, eye, [exitLeft, exitRight] );
 
+			go.AddComponent<GtaCarPaint>().Model = model;
 			var audio = go.AddComponent<GtaVehicleAudio>();
 			if ( handling is not null )
 				audio.MaxSpeed = MathF.Max( handling.MaxVelocity, 60 ) * (1000f / 3600f) * GtaConvert.Scale * 0.85f;

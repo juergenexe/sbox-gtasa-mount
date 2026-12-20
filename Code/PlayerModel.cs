@@ -44,6 +44,7 @@ internal sealed class PlayerModelLoader( IReadOnlyList<PlayerModelLoader.Part> o
 				continue;
 			}
 
+			RigidShoulders( dff );
 			var geometry = ModelGeometry.Build( Host, dff, part.Txd, null );
 			if ( geometry.Rig is null || geometry.Pieces.Count == 0 ) continue;
 			rig ??= geometry.Rig;
@@ -61,6 +62,35 @@ internal sealed class PlayerModelLoader( IReadOnlyList<PlayerModelLoader.Part> o
 		GtaModelLoader.AddBones( builder, rig );
 		PedPhysics.Add( builder, rig );
 		return builder.Create();
+	}
+
+	/// <summary>
+	/// The player's skeleton has a shoulder muscle bone on each upper arm (ids 301/302, which are the chest on other
+	/// peds). The game bulks them up with CJ's muscle stat; left to the animations they pull the shoulders into
+	/// points. Skin their vertices to the upper arm itself, which is where the game's default build has them.
+	/// </summary>
+	static void RigidShoulders( DffFile dff )
+	{
+		var order = dff.SkinBoneFrames();
+		if ( order.Count == 0 ) return;
+		int Index( int id ) => order.FindIndex( f => dff.Frames[f].BoneId == id );
+
+		var remap = new Dictionary<byte, byte>();
+		foreach ( var (muscle, arm) in new[] { (301, 22), (302, 32) } )
+		{
+			var from = Index( muscle );
+			var to = Index( arm );
+			if ( from < 0 || to < 0 ) continue;
+			var parent = dff.Frames[order[from]].Parent;
+			if ( parent != order[to] ) continue; // a ped whose 301/302 really is the chest
+			remap[(byte)from] = (byte)to;
+		}
+		if ( remap.Count == 0 ) return;
+
+		foreach ( var g in dff.Geometries )
+			if ( g.SkinIndices is { } indices )
+				for ( var i = 0; i < indices.Length; i++ )
+					if ( remap.TryGetValue( indices[i], out var to ) ) indices[i] = to;
 	}
 
 	Material Material( Part part )

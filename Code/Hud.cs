@@ -321,7 +321,10 @@ public sealed class GtaHud : Component
 		}
 
 		// The player's arrow turns with where they face, relative to the camera.
-		var face = _player.WorldRotation.Forward;
+		// The controller turns the body and the view, not the player object itself.
+		var controller = _player.GetComponent<PlayerController>();
+		var face = controller?.Renderer.IsValid() == true ? controller.Renderer.WorldRotation.Forward
+			: controller.IsValid() ? controller.EyeAngles.WithPitch( 0 ).Forward : _player.WorldRotation.Forward;
 		var playerHeading = MathF.Atan2( -face.y, face.x );
 		if ( a.RadarCentre is not null )
 		{

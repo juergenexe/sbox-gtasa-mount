@@ -11,7 +11,7 @@ public sealed class GtaCarDamage : Component, Component.IDamageable, Component.I
 	internal const string DamagedSuffix = "_dam";
 
 	public const float MaxHealth = 1000;
-	const float SmokeBelow = 400, FireBelow = 150, BurnPerSecond = 35;
+	const float SmokeBelow = 650, FireBelow = 250, BurnPerSecond = 22; // as the game: white smoke, black, fire, then about ten seconds
 
 	[Sync( SyncFlags.FromHost )] public float Health { get; private set; } = MaxHealth;
 	[Sync( SyncFlags.FromHost )] public long DamagedPanels { get; private set; }
@@ -23,9 +23,11 @@ public sealed class GtaCarDamage : Component, Component.IDamageable, Component.I
 	bool shownWreck;
 	GameObject smoke, fire;
 	TimeSince sinceHit;
+	TimeSince sinceStart;
 
 	protected override void OnStart()
 	{
+		sinceStart = 0;
 		renderer = GetComponent<SkinnedModelRenderer>();
 		if ( renderer?.Model is { } model )
 		{
@@ -44,7 +46,7 @@ public sealed class GtaCarDamage : Component, Component.IDamageable, Component.I
 		if ( IsProxy || Wrecked ) return;
 
 		// Bullets chip away; explosions take most of it in one go.
-		var amount = damage.Damage * (damage.Tags.Has( "explosion" ) || damage.Tags.Has( "blast" ) ? 6 : 2.5f);
+		var amount = damage.Damage * (damage.Tags.Has( "explosion" ) || damage.Tags.Has( "blast" ) ? 5 : 1f);
 		Hurt( amount, damage.Position, panelChance: damage.Damage > 40 ? 1 : 0.3f );
 	}
 
@@ -52,11 +54,16 @@ public sealed class GtaCarDamage : Component, Component.IDamageable, Component.I
 	{
 		if ( IsProxy || Wrecked ) return;
 
-		// Speed into the surface, in metres a second; anything under a gentle bump does nothing.
-		var speed = MathF.Abs( collision.Contact.NormalSpeed ) / GtaConvert.Scale;
-		if ( speed < 4 ) return;
+		// Just made (it settles onto the road), or the road under the wheels and the kerbs it rolls over: not crashes.
+		if ( sinceStart < 3 ) return;
+		var normal = collision.Contact.Normal;
+		if ( MathF.Abs( normal.z ) > 0.7f ) return;
 
-		Hurt( (speed - 4) * (speed - 4) * 6, collision.Contact.Point, panelChance: speed > 7 ? 1 : 0.4f );
+		// Speed into the surface, in metres a second; knocks and scrapes do nothing.
+		var speed = MathF.Abs( collision.Contact.NormalSpeed ) / GtaConvert.Scale;
+		if ( speed < 6 ) return;
+
+		Hurt( (speed - 6) * (speed - 6) * 1.2f, collision.Contact.Point, panelChance: speed > 9 ? 1 : 0.35f );
 	}
 
 	void Hurt( float amount, Vector3 at, float panelChance )
@@ -105,10 +112,52 @@ public sealed class GtaCarDamage : Component, Component.IDamageable, Component.I
 		if ( GetComponent<Rigidbody>() is { } body )
 			body.ApplyImpulse( Vector3.Up * body.Mass * 350 + Vector3.Random.WithZ( 0 ) * body.Mass * 80 );
 
+		EjectDriver();
+
 		// Nobody drives a burnt-out shell: the AI gives up, the engine dies, and the seat is out of use.
 		if ( GetComponent<GtaDriver>() is { } driver ) driver.Destroy();
 		if ( GetComponent<GtaVehicleAudio>() is { } audio ) audio.AiDriving = false;
 		if ( GetComponentInChildren<BaseChair>() is { } chair ) chair.Enabled = false;
+	}
+
+	static async Task RemoveLater( GameObject go, float seconds )
+	{
+		await GameTask.DelaySeconds( seconds );
+		if ( go.IsValid() ) go.Destroy();
+	}
+
+	/// <summary>The traffic driver doesn't survive it: thrown out of the car as a ragdoll.</summary>
+	void EjectDriver()
+	{
+		// A real ped at the wheel: out of the seat, blown clear, and killed (the engine makes the ragdoll).
+		var chair = GetComponentInChildren<BaseChair>();
+		if ( chair?.GetOccupant<Sandbox.Npcs.BaseNpc>() is { } npc && npc.IsValid() )
+		{
+			npc.ExitSeat( WorldPosition + WorldRotation.Left * 120 + Vector3.Up * 40 );
+			npc.Launch( Vector3.Up * 400 + WorldRotation.Left * Random.Shared.Float( -250, 250 ) );
+			var kill = new DamageInfo( 5000, GameObject, GameObject ) { Position = WorldPosition };
+			kill.Tags.Add( "explosion" );
+			(npc as IDamageable).OnDamage( kill );
+			return;
+		}
+
+		var seat = chair?.SeatPosition;
+		var driver = seat?.Children.FirstOrDefault( c => c.Name == "driver" );
+		if ( !driver.IsValid() || driver.GetComponent<SkinnedModelRenderer>() is not { } body ) return;
+
+		driver.GetComponent<GtaSittingPose>()?.Destroy();
+		driver.SetParent( null, true );
+		body.UseAnimGraph = false;
+
+		var physics = driver.AddComponent<ModelPhysics>();
+		physics.Model = body.Model;
+		physics.Renderer = body;
+		if ( physics.PhysicsGroup is { } group )
+			group.Velocity = Vector3.Up * 500 + WorldRotation.Left * Random.Shared.Float( -300, 300 );
+
+		driver.Tags.Add( "debris" );
+		_ = RemoveLater( driver, 30 );
+		if ( Networking.IsActive ) driver.NetworkSpawn();
 	}
 
 	// ------------------------------------------------------------------ how it looks (everyone)
@@ -137,7 +186,8 @@ public sealed class GtaCarDamage : Component, Component.IDamageable, Component.I
 			{
 				if ( materials.GetOriginal( i ) is not { } material ) continue;
 				var burnt = material.CreateCopy();
-				burnt.Set( "g_vGtaTint", new Vector4( 0.16f, 0.15f, 0.14f, 1 ) );
+				burnt.Set( "g_vGtaTint", new Vector4( 0.055f, 0.05f, 0.045f, 1 ) );
+				burnt.Set( "g_flGtaRoughness", 1f );
 				materials.SetOverride( i, burnt );
 			}
 		}

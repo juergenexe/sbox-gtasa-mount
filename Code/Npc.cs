@@ -91,6 +91,14 @@ public sealed class GtaPed : BaseNpc
 		if ( GetComponent<Rigidbody>( true ) is { } body ) body.Enabled = !seated;
 	}
 
+	/// <summary>Pulled out of their car: shout, and get away from whoever did it.</summary>
+	public void Jacked( GameObject by )
+	{
+		Say( PainSounds );
+		Scare( by, 1 );
+		EndCurrentSchedule();
+	}
+
 	bool SomeoneNearby() =>
 		Scene.GetAllObjects( true ).Any( o => o.Tags.Has( "player" ) && o.WorldPosition.Distance( WorldPosition ) < ChatterRange );
 
