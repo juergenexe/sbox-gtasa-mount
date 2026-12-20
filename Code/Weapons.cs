@@ -10,6 +10,8 @@ namespace GtaSa;
 public sealed class GtaWeapon : BaseCombatWeapon
 {
 	[Property] public Model GtaModel { get; set; }
+	/// <summary>The game's name for the weapon (its model, e.g. "colt45"), for its HUD icon.</summary>
+	[Property] public string GtaName { get; set; }
 	/// <summary>The gun's muzzle flash, placed like the gun itself. Shown for a moment on each shot.</summary>
 	[Property] public Model FlashModel { get; set; }
 	/// <summary>Where the model sits on the holder's hand bone.</summary>
@@ -364,6 +366,7 @@ internal sealed class WeaponPrefabLoader( GtaWeaponStats stats ) : ResourceLoade
 
 			var weapon = go.AddComponent<GtaWeapon>();
 			weapon.GtaModel = model;
+			weapon.GtaName = stats.Model;
 			weapon.DisplayName = stats.Title;
 			weapon.HoldType = stats.Hold;
 			weapon.HoldBone = "hold_r";

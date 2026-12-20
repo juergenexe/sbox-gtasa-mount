@@ -435,8 +435,21 @@ public sealed class GtaRadio : Component
 		var rect = new Rect( 0, Screen.Height * 0.06f, Screen.Width, size * 1.5f );
 		var tuning = retunePending;
 
+		var color = (tuning ? new Color( 0.6f, 0.6f, 0.6f ) : new Color( 0.87f, 0.64f, 0.16f )).WithAlpha( alpha );
+
+		// In the game's own menu font where it's there (only capitals), like San Andreas.
+		if ( GtaHudAssets.Get()?.Menu is { } font )
+		{
+			var s = Screen.Height / 448f;
+			var upper = text.ToUpperInvariant();
+			var height = 19 * s;
+			var width = font.Measure( upper, height, 1.1f );
+			font.Draw( camera.Hud, upper, new Vector2( (Screen.Width - width) / 2, 22 * s ), height, color, 1.1f, 1.5f * s, Color.Black.WithAlpha( 0.9f ) );
+			return;
+		}
+
 		var shadow = new Rect( rect.Left + 2, rect.Top + 2, rect.Width, rect.Height );
 		camera.Hud.DrawText( text, size, Color.Black.WithAlpha( alpha * 0.8f ), shadow, TextFlag.CenterTop );
-		camera.Hud.DrawText( text, size, (tuning ? new Color( 0.6f, 0.6f, 0.6f ) : new Color( 0.87f, 0.64f, 0.16f )).WithAlpha( alpha ), rect, TextFlag.CenterTop );
+		camera.Hud.DrawText( text, size, color, rect, TextFlag.CenterTop );
 	}
 }

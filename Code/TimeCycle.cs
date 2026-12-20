@@ -49,7 +49,6 @@ public sealed class GtaTimeCycle : Component
 	[Property] public AmbientLight Ambient { get; set; }
 	[Property] public SkyBox2D Sky { get; set; }
 	[Property] public Fog Fog { get; set; }
-	[Property] public ColorGrading Filter { get; set; }
 
 	/// <summary>
 	/// How strongly GTA's colour filter tints the picture (the warm LA haze, the blue nights, the PS2 look).
@@ -58,7 +57,6 @@ public sealed class GtaTimeCycle : Component
 	[ConVar( "gtasa_colourfilter", Help = "Strength of San Andreas' colour filter, 0 (off) to 1 (like the game)" )]
 	public static float FilterStrength { get; set; } = 0.5f;
 
-	float _filterKey = -1;
 
 	const float WeatherChangeHours = 1f;
 	float _nextWeatherHour = 15;
@@ -125,7 +123,6 @@ public sealed class GtaTimeCycle : Component
 		Now = Sample();
 		LimitExposure();
 		Apply( Now );
-		ApplyFilter( Now );
 		UpdateTimedObjects();
 	}
 
@@ -164,6 +161,7 @@ public sealed class GtaTimeCycle : Component
 		var flat = (east * MathF.Cos( across.DegreeToRadian() ) + south * MathF.Sin( across.DegreeToRadian() ) * 0.6f + Vector3.Up * 0.0001f).Normal;
 		var toSun = (flat * MathF.Cos( elevation.DegreeToRadian() ) + Vector3.Up * MathF.Sin( elevation.DegreeToRadian() )).Normal;
 		var strength = MathX.Clamp( elevation / 12f, 0, 1 );
+		var filter = FilterGain( k );
 
 		// How much daylight there is: 0 with the sun well below the horizon, 1 once it's properly up.
 		var sunHeight = isDay ? elevation : -elevation;
@@ -174,16 +172,16 @@ public sealed class GtaTimeCycle : Component
 		if ( Sun.IsValid() )
 		{
 			Sun.WorldRotation = Rotation.LookAt( -toSun );
-			Sun.LightColor = isDay
+			Sun.LightColor = (isDay
 				? Color.Lerp( k.SunCorona, Color.White, 0.55f ) * (2.4f * strength)
-				: new Color( 0.45f, 0.55f, 0.8f ) * (0.22f * strength);
+				: new Color( 0.45f, 0.55f, 0.8f ) * (0.22f * strength)) * filter;
 			Sun.SkyColor = Color.Lerp( k.SkyBottom, k.SkyTop, 0.5f ) * 0.5f;
 		}
 
 		if ( Ambient.IsValid() )
 		{
 			var sky = Color.Lerp( k.SkyBottom, k.SkyTop, 0.5f );
-			Ambient.Color = ((sky * 0.45f + k.Ambient * 1.5f) * daylight.Remap( 0, 1, 0.25f, 1 )).WithAlpha( 1 );
+			Ambient.Color = ((sky * 0.45f + k.Ambient * 1.5f) * daylight.Remap( 0, 1, 0.25f, 1 ) * filter).WithAlpha( 1 );
 		}
 
 		if ( Sky.IsValid() )
@@ -192,13 +190,13 @@ public sealed class GtaTimeCycle : Component
 			var sky = Color.Lerp( k.SkyBottom, k.SkyTop, 0.5f );
 			var midday = new Color( 0.2f, 0.46f, 0.8f );
 			var night = daylight.Remap( 0, 1, 0.12f, 1 );
-			Sky.Tint = new Color( MathX.Clamp( sky.r / midday.r, 0, 1.4f ), MathX.Clamp( sky.g / midday.g, 0, 1.4f ), MathX.Clamp( sky.b / midday.b, 0, 1.4f ) ) * night;
+			Sky.Tint = new Color( MathX.Clamp( sky.r / midday.r, 0, 1.4f ), MathX.Clamp( sky.g / midday.g, 0, 1.4f ), MathX.Clamp( sky.b / midday.b, 0, 1.4f ) ) * night * filter;
 		}
 
 		if ( Fog.IsValid() )
 		{
 			// GTA's fog starts close and its draw distance is short; keep its colour and start, but see further.
-			Fog.Color = (k.SkyBottom * daylight.Remap( 0, 1, 0.5f, 1 )).WithAlpha( 1 );
+			Fog.Color = (k.SkyBottom * daylight.Remap( 0, 1, 0.5f, 1 ) * filter).WithAlpha( 1 );
 			Fog.StartDistance = MathF.Max( 30, k.FogStart ) * GtaConvert.Scale;
 			Fog.DistanceRange = new Vector2( MathF.Max( 30, k.FogStart ) * GtaConvert.Scale, MathF.Max( 400, k.FarClip ) * 2.5f * GtaConvert.Scale );
 		}
@@ -206,43 +204,20 @@ public sealed class GtaTimeCycle : Component
 
 	/// <summary>
 	/// GTA tints the finished picture with two colours from the time cycle (the "colour filter" on PC, much
-	/// stronger on the PS2). Here each channel gets a gain from their sum, kept at the same brightness so the
-	/// filter changes the colour and not the exposure.
+	/// stronger on the PS2). Here it tints the light instead: each channel gets a gain from the two colours'
+	/// sum, kept at the same brightness so the filter changes the colour and not the exposure.
 	/// </summary>
-	void ApplyFilter( in TimeCycFile.Keyframe k )
+	static Color FilterGain( in TimeCycFile.Keyframe k )
 	{
-		if ( !Filter.IsValid() ) return;
-
 		var strength = MathX.Clamp( FilterStrength, 0, 1 );
-		var key = MathF.Round( Hour * 30 ) + Weather * 1000 + MathF.Round( WeatherBlend * 20 ) * 100000 + strength * 7;
-		if ( key == _filterKey ) return;
-		_filterKey = key;
-
 		var r = k.Filter1.r * k.Filter1.a + k.Filter2.r * k.Filter2.a;
 		var g = k.Filter1.g * k.Filter1.a + k.Filter2.g * k.Filter2.a;
 		var b = k.Filter1.b * k.Filter1.a + k.Filter2.b * k.Filter2.a;
 		var luminance = r * 0.299f + g * 0.587f + b * 0.114f;
-		if ( luminance < 0.01f || strength <= 0 )
-		{
-			Filter.Enabled = false;
-			return;
-		}
+		if ( luminance < 0.01f || strength <= 0 ) return Color.White;
 
-		Filter.Enabled = true;
-		Filter.RedCurve = Gain( MathX.Lerp( 1, r / luminance, strength ) );
-		Filter.GreenCurve = Gain( MathX.Lerp( 1, g / luminance, strength ) );
-		Filter.BlueCurve = Gain( MathX.Lerp( 1, b / luminance, strength ) );
-	}
-
-	static Curve Gain( float gain )
-	{
-		gain = MathX.Clamp( gain, 0.4f, 1.6f );
-		// A straight line through 0 with the gain as its slope, flattening out at white.
-		// Tangents set to the slope (In counts the other way): frames default to flat ones, which bends the line
-		// into an S and crushes the shadows.
-		return gain <= 1
-			? new Curve( new Curve.Frame( 0, 0, -gain, gain ), new Curve.Frame( 1, gain, -gain, gain ) )
-			: new Curve( new Curve.Frame( 0, 0, -gain, gain ), new Curve.Frame( 1 / gain, 1, -gain, 0 ), new Curve.Frame( 1, 1, 0, 0 ) );
+		float Gain( float c ) => MathX.Clamp( MathX.Lerp( 1, c / luminance, strength ), 0.4f, 1.6f );
+		return new Color( Gain( r ), Gain( g ), Gain( b ) );
 	}
 
 	void UpdateTimedObjects()

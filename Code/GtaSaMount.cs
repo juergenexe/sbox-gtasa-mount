@@ -60,6 +60,59 @@ public sealed class GtaSaMount : BaseGameMount
 	internal SfxArchive Sfx { get; private set; }
 
 	List<TimeCycFile.Weather> _timeCycle;
+	List<int[]> _fontWidths;
+	GxtFile _gxt;
+	List<ZoneFile.Zone> _zones;
+
+	/// <summary>The game's English text (text/american.gxt), by key: zone names, vehicle names, ...</summary>
+	internal GxtFile Text => _gxt ??= _files.TryGetValue( "text/american.gxt", out var path )
+		? GxtFile.Parse( _fs.ReadAllBytes( path ).ToArray() )
+		: GxtFile.Parse( Array.Empty<byte>() );
+
+	/// <summary>The name of the area a GTA-space point is in (Ganton, Idlewood, ...): the smallest zone holding it.</summary>
+	internal string ZoneName( Vector3 gta )
+	{
+		_zones ??= _files.TryGetValue( "data/info.zon", out var path ) ? ZoneFile.Parse( ReadText( path ) ) : new();
+		ZoneFile.Zone? best = null;
+		foreach ( var z in _zones )
+		{
+			if ( gta.x < z.Min.x || gta.x > z.Max.x || gta.y < z.Min.y || gta.y > z.Max.y || gta.z < z.Min.z || gta.z > z.Max.z ) continue;
+			if ( best is null || z.Area < best.Value.Area ) best = z;
+		}
+		return best is { } b ? Text[b.TextKey] : null;
+	}
+
+	/// <summary>
+	/// The proportional character widths from data/fonts.dat, one table of 208 per font, in the file's order
+	/// (the gothic font in font2.txd first, then the subtitle font in font1.txd).
+	/// </summary>
+	internal List<int[]> FontWidths()
+	{
+		if ( _fontWidths is not null ) return _fontWidths;
+		_fontWidths = new();
+		if ( !_files.TryGetValue( "data/fonts.dat", out var path ) ) return _fontWidths;
+
+		List<int> current = null;
+		var inProp = false;
+		foreach ( var raw in ReadText( path ).Split( '\n' ) )
+		{
+			var line = raw.Split( '#' )[0].Trim();
+			if ( line.Length == 0 ) continue;
+			if ( line.StartsWith( '[' ) )
+			{
+				inProp = line == "[PROP]";
+				if ( inProp ) _fontWidths.Add( (current = new List<int>()).ToArray() );
+				continue;
+			}
+			if ( !inProp || current is null ) continue;
+			foreach ( var token in line.Split( (char[])[' ', '\t'], StringSplitOptions.RemoveEmptyEntries ) )
+				if ( int.TryParse( token, out var w ) ) current.Add( w );
+			if ( current.Count >= 208 ) _fontWidths[^1] = current.Take( 208 ).ToArray();
+		}
+
+		_fontWidths.RemoveAll( t => t.Length < 208 );
+		return _fontWidths;
+	}
 
 	/// <summary>Every weather in data/timecyc.dat, for the map's day and night.</summary>
 	internal List<TimeCycFile.Weather> TimeCycle => _timeCycle ??= _files.TryGetValue( "data/timecyc.dat", out var path )

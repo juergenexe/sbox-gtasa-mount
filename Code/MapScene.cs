@@ -327,16 +327,7 @@ internal sealed class MapBuilder( GtaSaMount host, string resourcePath, string r
 		fog.ColorSource = FogColorSource.Constant;
 		fog.MaximumOpacity = 0.85f;
 
-		// The time cycle's colour filter, in a volume that covers everything.
-		var grading = new GameObject( root, true, "colour_filter" );
-		var volume = grading.AddComponent<PostProcessVolume>();
-		var shape = volume.SceneVolume;
-		shape.Type = Sandbox.Volumes.SceneVolume.VolumeTypes.Infinite;
-		volume.SceneVolume = shape;
-		var filter = grading.AddComponent<ColorGrading>();
-		filter.GradingMethod = ColorGrading.GradingType.None;
-		filter.ColorSpace = ColorGrading.ColorSpaceEnum.RGB;
-		filter.Enabled = false;
+		new GameObject( root, true, "hud" ).AddComponent<GtaHud>();
 
 		var clock = new GameObject( root, true, "time" ) { NetworkMode = NetworkMode.Object };
 		var cycle = clock.AddComponent<GtaTimeCycle>();
@@ -344,7 +335,6 @@ internal sealed class MapBuilder( GtaSaMount host, string resourcePath, string r
 		cycle.Ambient = ambient;
 		cycle.Sky = skybox;
 		cycle.Fog = fog;
-		cycle.Filter = filter;
 		cycle.Weather = 0;
 		cycle.PreviousWeather = 0;
 		cycle.Hour = 12;
