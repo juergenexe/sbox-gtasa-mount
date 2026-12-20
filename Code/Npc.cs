@@ -191,6 +191,15 @@ public sealed class GtaPed : BaseNpc
 
 	protected override BaseSchedule SelectSchedule()
 	{
+		if ( Pursue.IsValid() && GetComponent<GtaCop>() is not null )
+		{
+			// Police come right up to you, to cuff you (or club you); sandbox's follow keeps a polite five metres off.
+			attacker = null;
+			var chase = GetSchedule<ChaseSchedule>();
+			chase.Target = Pursue;
+			return chase;
+		}
+
 		if ( Pursue.IsValid() )
 		{
 			attacker = null;
@@ -420,6 +429,20 @@ internal sealed class PedPrefabLoader( string model, string title, bool female )
 	}
 
 	protected override void Shutdown() => PrefabBuilder.Destroy( prefab );
+}
+
+/// <summary>Run up to someone, to arm's length, and face them.</summary>
+internal sealed class ChaseSchedule : BaseSchedule
+{
+	public GameObject Target { get; set; }
+
+	protected override void OnStart()
+	{
+		if ( !Target.IsValid() ) return;
+		AddTask( new Sandbox.Npcs.Tasks.MoveToTask( Target, 30 ) );
+		AddTask( new Sandbox.Npcs.Tasks.LookAtTask( Target ) );
+		AddTask( new Sandbox.Npcs.Tasks.WaitTask( 0.2f ) );
+	}
 }
 
 /// <summary>Turn to look at someone for a moment.</summary>

@@ -58,9 +58,10 @@ public sealed class GtaCarDamage : Component, Component.IDamageable, Component.I
 	{
 		if ( IsProxy || Wrecked ) return;
 
-		// Bullets chip away; explosions take most of it in one go.
+		// Bullets chip away (the sandbox's guns hit about half as hard as the game's, so they count double: a
+		// pistol sets a car alight in thirty-odd shots, as it does there); a rocket or grenade wrecks it outright.
 		var blast = damage.Tags.Has( "explosion" ) || damage.Tags.Has( "blast" );
-		var amount = damage.Damage * (blast ? 5 : 1f);
+		var amount = damage.Damage * (blast ? 10 : 2f);
 
 		// A shot that hits a tyre bursts it, like the game's.
 		if ( !blast && TyreAt( damage.Position ) is { } tyre && (BurstTyres & (1 << tyre)) == 0 )
@@ -310,6 +311,14 @@ public sealed class GtaCarDamage : Component, Component.IDamageable, Component.I
 		for ( var i = 0; i < 4; i++ ) part.SetBodyGroup( RiggedVehicleLoader.TyreGroup( i ), 2 );
 		foreach ( var other in panels ) part.SetBodyGroup( other, other == panel ? 1 : 2 );
 		if ( Wrecked ) Char( part );
+		// The car's own paint job: the copy only has the model, whose paint placeholders show red.
+		else if ( GetComponent<GtaCarPaint>() is { } paint )
+		{
+			var partPaint = go.AddComponent<GtaCarPaint>();
+			partPaint.Model = paint.Model;
+			partPaint.Primary = paint.Primary;
+			partPaint.Secondary = paint.Secondary;
+		}
 
 		// A box roughly the shape of the part, from its hinge: doors hang back from theirs, the bonnet forward.
 		var local = WorldTransform.PointToLocal( place.Position );

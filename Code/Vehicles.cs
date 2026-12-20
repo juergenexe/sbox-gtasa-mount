@@ -297,6 +297,9 @@ internal sealed class VehiclePrefabLoader( string model, string title, ContentRe
 				await BuildOwnCar( go, body, corners.Select( c => c.Value ).ToArray(), seatObject, sit, eye, [exitLeft, exitRight] );
 
 			go.AddComponent<GtaCarPaint>().Model = model;
+			var lights = go.AddComponent<GtaCarLights>();
+			lights.HeadLamp = RiggedVehicleLoader.Dummy( dff, "headlights" ) ?? corners[0].Value.WithZ( corners[0].Value.z + 10 );
+			lights.TailLamp = RiggedVehicleLoader.Dummy( dff, "taillights" ) ?? corners[2].Value.WithZ( corners[2].Value.z + 10 );
 			var audio = go.AddComponent<GtaVehicleAudio>();
 			if ( handling is not null )
 				audio.MaxSpeed = MathF.Max( handling.MaxVelocity, 60 ) * (1000f / 3600f) * GtaConvert.Scale * 0.85f;
@@ -333,8 +336,10 @@ internal sealed class VehiclePrefabLoader( string model, string title, ContentRe
 		var rigidbody = go.AddComponent<Rigidbody>();
 		rigidbody.EnhancedCcd = true;
 
-		var chair = AddChair( go, sit, eye, exits );
+		// Damage before the seat: a bullet goes to the first thing on the car that takes damage, and the seat takes
+		// it too (passing it to whoever sits there), so with the seat first the car itself never felt a shot.
 		go.AddComponent<GtaCarDamage>();
+		var chair = AddChair( go, sit, eye, exits );
 
 		var car = go.Components.Create( carType );
 		Set( car, "Seat", chair );

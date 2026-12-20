@@ -50,6 +50,10 @@ Texture2D g_tColor < Channel( RGBA, Box( Color ), Srgb ); OutputFormat( DXT5 ); 
 float4 g_vGtaTint < Default4( 1.0, 1.0, 1.0, 1.0 ); >;
 // How much of the baked per-vertex light (prelit colours on map objects) to keep, 0..1.
 float g_flGtaPrelight < Default( 0.0 ); >;
+// A car's lamps: 1 head, 2 tail. The car sets how bright each pair is on its renderer.
+float g_flGtaLamp < Default( 0.0 ); >;
+float g_flGtaHeadLamps < Attribute( "GtaHeadLamps" ); Default( 0.0 ); >;
+float g_flGtaTailLamps < Attribute( "GtaTailLamps" ); Default( 0.0 ); >;
 float g_flGtaRoughness < Default( 0.85 ); >;
 // 0 by day, 1 at night: set on the scene by the time cycle. Map objects glow with their night light.
 float g_flGtaNight < Attribute( "GtaNight" ); Default( 0.0 ); >;
@@ -94,6 +98,8 @@ BoolAttribute( alphatest, true );
 	// sky no longer do. Only map objects have it (prelight on).
 	float glow = g_flGtaNight * g_flGtaNightGlow * step( 0.01, g_flGtaPrelight );
 	m.Emission = texel.rgb * g_vGtaTint.rgb * SrgbGammaToLinear( i.vGtaNight.rgb ) * glow;
+	float lamp = g_flGtaHeadLamps * step( 0.5, g_flGtaLamp ) * step( g_flGtaLamp, 1.5 ) + g_flGtaTailLamps * step( 1.5, g_flGtaLamp );
+	m.Emission += texel.rgb * g_vGtaTint.rgb * lamp;
 	m.Transmission = 0;
 
 	return ShadingModelStandard::Shade( i, m );

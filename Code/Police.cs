@@ -156,7 +156,8 @@ public sealed class GtaWanted : Component
 	void CheckBusted( PlayerController player )
 	{
 		var close = cops.Any( c => c.GetComponent<GtaPed>() is { IsSeated: false } && c.WorldPosition.Distance( player.WorldPosition ) < 1.8f * GtaConvert.Scale );
-		var slow = player.Velocity.WithZ( 0 ).Length < 1.5f * GtaConvert.Scale;
+		// Anything short of running: a walk won't shake them off.
+		var slow = player.Velocity.WithZ( 0 ).Length < 3f * GtaConvert.Scale;
 		var seated = Scene.GetAllComponents<BaseChair>().Any( c => c.GetOccupant() == player );
 		if ( !close || !slow || seated ) { bustedFor = 0; return; }
 		if ( bustedFor < 1.5f ) return;
@@ -285,14 +286,20 @@ public sealed class GtaWanted : Component
 	}
 }
 
-/// <summary>A police officer: holds a pistol, and from two stars shoots at whoever is wanted.</summary>
+/// <summary>
+/// A police officer: at one star runs you down with a nightstick to cuff you, from two stars draws a pistol
+/// and shoots at whoever is wanted.
+/// </summary>
 public sealed class GtaCop : Component
 {
 	const float Range = 30; // metres
+	const float Reach = 1.7f; // metres, for the nightstick
 
 	GtaPed ped;
 	GameObject gun;
+	string held;
 	TimeUntil nextShot = 1;
+	TimeUntil nextSwing;
 
 	protected override void OnStart()
 	{
@@ -300,26 +307,35 @@ public sealed class GtaCop : Component
 		ped?.Health = 60;
 		// Officers run after you; they don't stroll.
 		GetComponent<Sandbox.Npcs.Layers.NavigationLayer>()?.RunDistance = 0;
-		HoldGun();
 	}
 
-	void HoldGun()
+	/// <summary>The nightstick at one star, the pistol from two.</summary>
+	void Hold( string weapon )
 	{
+		if ( held == weapon ) return;
+		held = weapon;
+		gun?.Destroy();
+		gun = null;
+
 		var renderer = GetComponent<SkinnedModelRenderer>();
 		var mount = Sandbox.Mounting.Directory.Get( GtaSaMount.MountIdent ) as GtaSaMount;
-		if ( renderer?.Model is null || mount?.ModelPath( "colt45" ) is not { } path || Model.Load( path ) is not { IsError: false } model ) return;
+		if ( renderer?.Model is null || mount?.ModelPath( weapon ) is not { } path || Model.Load( path ) is not { IsError: false } model ) return;
 
 		var hand = renderer.Model.Bones.AllBones.FirstOrDefault( b => b.Name.Contains( "R Hand", StringComparison.OrdinalIgnoreCase ) || b.Name.Contains( "r_hand", StringComparison.OrdinalIgnoreCase ) );
 		if ( hand is null || renderer.GetBoneObject( hand.Name ) is not { } bone ) return;
 
-		gun = new GameObject( bone, true, "cop gun" ) { LocalPosition = new Vector3( 4, 0, 0 ), LocalRotation = Rotation.FromYaw( 90 ) };
+		gun = new GameObject( bone, true, "cop " + weapon ) { LocalPosition = new Vector3( 4, 0, 0 ), LocalRotation = Rotation.FromYaw( 90 ) };
 		gun.AddComponent<ModelRenderer>().Model = model;
 	}
 
 	protected override void OnUpdate()
 	{
-		if ( IsProxy || !ped.IsValid() || ped.Health <= 0 || ped.IsSeated ) return;
-		if ( GtaWanted.Level < 2 || ped.Pursue is not { } target || !target.IsValid() || !nextShot ) return;
+		if ( !ped.IsValid() || ped.Health <= 0 ) return;
+		Hold( GtaWanted.Level < 2 ? "nitestick" : "colt45" );
+		if ( IsProxy || ped.IsSeated || ped.Pursue is not { } target || !target.IsValid() ) return;
+
+		if ( GtaWanted.Level < 2 ) { Club( target ); return; }
+		if ( !nextShot ) return;
 
 		var from = WorldPosition + Vector3.Up * 55;
 		var aim = target.WorldPosition + Vector3.Up * 45;
@@ -339,6 +355,35 @@ public sealed class GtaCop : Component
 		var damage = 3 + GtaWanted.Level;
 		var info = new DamageInfo( damage, GameObject, gun ) { Position = aim, Tags = { "bullet" } };
 		foreach ( var victim in target.Components.GetAll<Component.IDamageable>().ToList() ) victim.OnDamage( info );
+	}
+
+	/// <summary>Within reach, a swing of the nightstick: it hurts a little and stops you in your tracks, so the cuffs go on.</summary>
+	void Club( GameObject target )
+	{
+		var to = target.WorldPosition - WorldPosition;
+		if ( !nextSwing || to.WithZ( 0 ).Length > Reach * GtaConvert.Scale || MathF.Abs( to.z ) > 60 ) return;
+		nextSwing = Random.Shared.Float( 1.1f, 1.6f );
+
+		WorldRotation = Rotation.FromYaw( Rotation.LookAt( to.WithZ( 0 ) ).Yaw() );
+		Swing( target.WorldPosition + Vector3.Up * 50 );
+		var info = new DamageInfo( 4, GameObject, gun ) { Position = target.WorldPosition + Vector3.Up * 50, Tags = { "melee" } };
+		foreach ( var victim in target.Components.GetAll<Component.IDamageable>().ToList() ) victim.OnDamage( info );
+		Stagger( target );
+	}
+
+	[Rpc.Broadcast]
+	void Swing( Vector3 at )
+	{
+		var sound = Sound.Play( "weapons/crowbar/sounds/crowbar.hit.sound", at );
+		if ( sound.IsValid() ) sound.Volume = 0.8f;
+	}
+
+	/// <summary>Knocked off your stride, on whoever's machine drives that player.</summary>
+	[Rpc.Broadcast]
+	static void Stagger( GameObject target )
+	{
+		if ( target?.GetComponent<PlayerController>() is not { IsProxy: false } controller || controller.Body is not { } body ) return;
+		body.Velocity = body.Velocity.WithX( 0 ).WithY( 0 );
 	}
 
 	[Rpc.Broadcast]

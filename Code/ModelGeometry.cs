@@ -275,11 +275,13 @@ internal static class GtaMaterials
 		var (tint, roughness) = Tint( m, vehicle );
 		var prelight = def?.Kind == "objects" ? 0.6f : 0f;
 
-		var key = $"{txd}/{m.Texture}/{tint.r:0.00},{tint.g:0.00},{tint.b:0.00},{tint.a:0.00}/{roughness:0.00}/{prelight:0.0}";
+		// Head and tail lamps are marked too: each car lights its own (see GtaCarLights).
+		var lamp = !vehicle ? 0 : (m.R, m.G, m.B) switch { (255, 175, 0) or (0, 255, 200) => 1, (185, 255, 0) or (255, 60, 0) => 2, _ => 0 };
+		var key = $"{txd}/{m.Texture}/{tint.r:0.00},{tint.g:0.00},{tint.b:0.00},{tint.a:0.00}/{roughness:0.00}/{prelight:0.0}/{lamp}";
 		return host.GetMaterial( key, () =>
 		{
 			// The paint placeholders are marked in the name, so each car can paint its own copies (see GtaCarPaint).
-			var paint = !vehicle ? "" : (m.R, m.G, m.B) switch { (60, 255, 0) => "paint1_", (255, 0, 175) => "paint2_", _ => "" };
+			var paint = !vehicle ? "" : (m.R, m.G, m.B) switch { (60, 255, 0) => "paint1_", (255, 0, 175) => "paint2_", _ => lamp == 1 ? "headlamp_" : lamp == 2 ? "taillamp_" : "" };
 			var name = $"gtasa/materials/{txd}/{m.Texture ?? "untextured"}_{paint}{Stable( key ):x8}.vmat";
 			var material = Material.Create( name, "shaders/gtasa.shader" );
 			if ( material is null ) return null;
@@ -288,6 +290,7 @@ internal static class GtaMaterials
 			material.Set( "g_vGtaTint", new Vector4( tint.r, tint.g, tint.b, tint.a ) );
 			material.Set( "g_flGtaRoughness", roughness );
 			material.Set( "g_flGtaPrelight", prelight );
+			material.Set( "g_flGtaLamp", lamp );
 
 			if ( tint.a < 0.99f || texture?.Alpha == GtaTexture.AlphaKind.Blended )
 				material.SetFeature( "F_TRANSLUCENT", 1 );

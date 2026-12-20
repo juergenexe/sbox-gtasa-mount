@@ -132,6 +132,9 @@ public sealed class GtaVehicleAudio : Component, Component.ICollisionListener
 
 	/// <summary>The local player is driving this one: its sounds aren't occluded.</summary>
 	internal bool Mine { get; private set; }
+
+	/// <summary>Someone (or the traffic AI) has the engine running; the lights go by it.</summary>
+	internal bool EngineOn { get; private set; }
 	Vector3 lastPosition, velocity;
 	TimeSince sinceCrash;
 
@@ -208,6 +211,7 @@ public sealed class GtaVehicleAudio : Component, Component.ICollisionListener
 		// Our own car: heard from the chase camera behind it, its sounds would be muffled by its own body.
 		Mine = occupant.IsValid() && !occupant.IsProxy && occupant.GetComponent<PlayerController>() is not null;
 
+		EngineOn = engineOn;
 		UpdateDoorsAndStarter( occupant, engineOn );
 		UpdateEngine( engineOn, throttle, reversing, gear, speedFraction );
 		UpdateDriverInput( occupant );

@@ -254,6 +254,10 @@ internal sealed class PedGraphLoader( string model ) : ResourceLoader<GtaSaMount
 		var dying = builder.BoolParameter( Dying );
 		var seated = builder.BoolParameter( Seated );
 		var falling = builder.BoolParameter( Falling );
+		// Every parameter goes in before the first node, or the builder refuses the whole graph (and CJ had none).
+		var player = model == GtaSaMount.PlayerModel;
+		var swimming = player ? builder.BoolParameter( Swimming ) : default;
+		var underwater = player ? builder.BoolParameter( Underwater ) : default;
 
 		var locomotion = builder.BlendSpace( speed )
 			.Add( 0, ClipNode( moves.Idle, true ) )
@@ -265,15 +269,15 @@ internal sealed class PedGraphLoader( string model ) : ResourceLoader<GtaSaMount
 			.Add( ClipNode( ("ped", DeathAnim), false ), dying )
 			.Add( ClipNode( ("ped", SitAnim), true ), seated );
 
-		if ( model == GtaSaMount.PlayerModel )
+		if ( player )
 		{
 			var swim = builder.BlendSpace( speed )
 				.Add( 0, ClipNode( Tread, true ) )
 				.Add( 110, ClipNode( Breast, true ) )
 				.Add( 260, ClipNode( Crawl, true ) );
 			selector.Add( builder.Selector()
-				.Add( ClipNode( Under, true ), builder.BoolParameter( Underwater ) )
-				.Add( swim, builder.Constant( true ) ), builder.BoolParameter( Swimming ) );
+				.Add( ClipNode( Under, true ), underwater )
+				.Add( swim, builder.Constant( true ) ), swimming );
 		}
 
 		return builder.Create( selector
