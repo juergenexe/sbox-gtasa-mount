@@ -24,6 +24,7 @@ public static class RwId
 	public const uint SkinPlg = 0x116;
 	public const uint BinMeshPlg = 0x50E;
 	public const uint NodeName = 0x0253F2FE;
+	public const uint NightColours = 0x0253F2F9; // Rockstar's extra vertex colours: the map's prelight at night
 }
 
 /// <summary>

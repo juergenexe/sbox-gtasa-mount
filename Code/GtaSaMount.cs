@@ -708,7 +708,9 @@ public sealed class GtaSaMount : BaseGameMount
 		void Take( IplInstance inst, string fileRegion )
 		{
 			if ( region is not null && fileRegion != region ) return;
-			if ( inst.Interior != 0 && inst.Interior != 13 ) return;
+			// Only the low byte is the interior; the bits above it are flags (1024 marks a lot of the terrain).
+			var interior = inst.Interior & 0xFF;
+			if ( interior != 0 && interior != 13 ) return;
 
 			IdeFile.ModelDef def = null;
 			if ( inst.Model is not null ) _models.TryGetValue( inst.Model, out def );

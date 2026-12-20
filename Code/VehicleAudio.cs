@@ -129,6 +129,9 @@ public sealed class GtaVehicleAudio : Component, Component.ICollisionListener
 	TimeUntil startSoundAt;
 	bool startPending, wasEngineOn, sirenOn, hornDown, localHornDown;
 	GameObject lastOccupant;
+
+	/// <summary>The local player is driving this one: its sounds aren't occluded.</summary>
+	internal bool Mine { get; private set; }
 	Vector3 lastPosition, velocity;
 	TimeSince sinceCrash;
 
@@ -202,12 +205,18 @@ public sealed class GtaVehicleAudio : Component, Component.ICollisionListener
 		}
 		if ( aiHorn && aiHornUntil ) { aiHorn = false; hornDown = false; }
 
+		// Our own car: heard from the chase camera behind it, its sounds would be muffled by its own body.
+		Mine = occupant.IsValid() && !occupant.IsProxy && occupant.GetComponent<PlayerController>() is not null;
+
 		UpdateDoorsAndStarter( occupant, engineOn );
 		UpdateEngine( engineOn, throttle, reversing, gear, speedFraction );
 		UpdateDriverInput( occupant );
 
-		horn.Set( hornDown && engineOn ? Horn : null, this );
-		siren.Set( sirenOn && engineOn ? Siren : null, this );
+		// Horns and sirens carry a long way.
+		horn.Set( hornDown && engineOn ? Horn : null, this, reach: 2.5f );
+		siren.Set( sirenOn && engineOn ? Siren : null, this, reach: 4 );
+
+		foreach ( var loop in new[] { engine, horn, siren, skid } ) loop.Occlude( !Mine );
 
 		var skidding = skidSpeed > 80 && MathF.Abs( forwardSpeed ) > 40;
 		skid.Set( skidding ? Skid : null, this );
@@ -349,6 +358,7 @@ public sealed class GtaVehicleAudio : Component, Component.ICollisionListener
 		handle.Pitch = Random.Shared.Float( 0.9f, 1.1f );
 		handle.Distance = Range;
 		handle.DistanceAttenuation = true;
+		handle.OcclusionEnabled = !Mine;
 	}
 
 	void OneShot( string path, float volume )
@@ -359,6 +369,7 @@ public sealed class GtaVehicleAudio : Component, Component.ICollisionListener
 		handle.Volume = volume;
 		handle.Distance = Range;
 		handle.DistanceAttenuation = true;
+		handle.OcclusionEnabled = !Mine;
 		handle.Parent = GameObject;
 		handle.FollowParent = true;
 	}
@@ -369,7 +380,7 @@ public sealed class GtaVehicleAudio : Component, Component.ICollisionListener
 		SoundHandle handle;
 		string playing;
 
-		public void Set( string path, GtaVehicleAudio owner, float fade = 0.15f )
+		public void Set( string path, GtaVehicleAudio owner, float fade = 0.15f, float reach = 1 )
 		{
 			if ( path == playing && (path is null || handle.IsValid()) ) return;
 
@@ -379,10 +390,16 @@ public sealed class GtaVehicleAudio : Component, Component.ICollisionListener
 
 			handle = Sound.PlayFile( file );
 			if ( !handle.IsValid() ) return;
-			handle.Distance = owner.Range;
+			handle.Distance = owner.Range * reach;
 			handle.DistanceAttenuation = true;
 			handle.Parent = owner.GameObject;
 			handle.FollowParent = true;
+		}
+
+		/// <summary>Occluded by walls and other cars, but not by the body of the car it belongs to.</summary>
+		public void Occlude( bool occlude )
+		{
+			if ( handle.IsValid() && handle.OcclusionEnabled != occlude ) handle.OcclusionEnabled = occlude;
 		}
 
 		public void Shape( float volume, float pitch )

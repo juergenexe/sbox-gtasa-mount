@@ -50,6 +50,7 @@ public sealed class GtaPed : BaseNpc
 	protected override void OnUpdate()
 	{
 		base.OnUpdate();
+		if ( !GameObject.IsValid() ) return; // died and was swapped for a ragdoll during the update
 
 		if ( voice.IsValid() ) voice.Position = WorldPosition + Vector3.Up * EyeHeight;
 		CheckForThreats();
@@ -59,6 +60,15 @@ public sealed class GtaPed : BaseNpc
 			Say( SpeechSounds );
 			nextChatter = Random.Shared.Float( 8, 20 );
 		}
+
+		// Dragged out, thrown clear or got out: whichever way the ped left its seat, it stands up again.
+		if ( !IsProxy && Seated != IsSeated )
+		{
+			Seated = IsSeated;
+			SetSeated( IsSeated );
+			standUp = !IsSeated;
+		}
+		if ( standUp && !IsProxy ) StandUp();
 
 		if ( !Renderer.IsValid() || !Renderer.Animation.IsValid ) return;
 		// Speed up at once, but ease down: changing plans (hit, scared) stops the ped for a moment, and that
@@ -70,6 +80,33 @@ public sealed class GtaPed : BaseNpc
 	}
 
 	float shownSpeed;
+	bool standUp;
+
+	/// <summary>
+	/// Out of a seat (got out, dragged out, bailed when scared): back on its feet on the ground, with its navigation
+	/// on again. Without this it hangs in the air where the door was, frozen, until it's cleared away.
+	/// </summary>
+	void StandUp()
+	{
+		var body = GetComponent<Rigidbody>( true );
+		// Thrown clear: let it land first.
+		if ( body is { Enabled: true, MotionEnabled: true } && body.Velocity.Length > 20 ) return;
+		standUp = false;
+
+		var tr = Scene.Trace.Ray( WorldPosition + Vector3.Up * 60, WorldPosition + Vector3.Down * 400 )
+			.IgnoreGameObjectHierarchy( GameObject ).WithoutTags( "player", "npc", "trigger", "debris", "removable" ).Run();
+		if ( tr.Hit ) WorldPosition = tr.HitPosition;
+		WorldRotation = Rotation.FromYaw( WorldRotation.Yaw() );
+
+		if ( body.IsValid() ) { body.Enabled = true; body.MotionEnabled = false; }
+		Solid( GameObject );
+		if ( GetComponent<GtaWalker>() is null && GetComponent<NavMeshAgent>( true ) is { } agent )
+		{
+			agent.Enabled = true;
+			agent.SetAgentPosition( WorldPosition );
+		}
+		EndCurrentSchedule();
+	}
 
 	[Sync( SyncFlags.FromHost )] bool Seated { get; set; }
 	Vector3 standingOffset;

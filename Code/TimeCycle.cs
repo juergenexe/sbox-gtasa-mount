@@ -54,6 +54,9 @@ public sealed class GtaTimeCycle : Component
 	/// How strongly GTA's colour filter tints the picture (the warm LA haze, the blue nights, the PS2 look).
 	/// 0 turns it off; 1 is as strong as the game's own.
 	/// </summary>
+	[ConVar( "gtasa_nightglow", Help = "How brightly the map's own night lighting (lit windows, lamp pools) glows, 0 for none" )]
+	public static float NightGlow { get; set; } = 3;
+
 	[ConVar( "gtasa_colourfilter", Help = "Strength of San Andreas' colour filter, 0 (off) to 1 (like the game)" )]
 	public static float FilterStrength { get; set; } = 0.5f;
 
@@ -168,6 +171,9 @@ public sealed class GtaTimeCycle : Component
 		var daylight = MathX.Clamp( (sunHeight + 6f) / 18f, 0, 1 );
 		daylight = daylight * daylight * (3 - 2 * daylight);
 		Daylight = daylight;
+		// The map's night light (see the shader): full once the sun is down.
+		Scene.RenderAttributes.Set( "GtaNight", 1 - daylight );
+		Scene.RenderAttributes.Set( "GtaNightGlow", NightGlow );
 
 		if ( Sun.IsValid() )
 		{

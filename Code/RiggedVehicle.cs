@@ -121,26 +121,38 @@ internal sealed class RiggedVehicleLoader( ContentRef source, IdeFile.ModelDef d
 				// The game turns the left side's wheels around so the rim faces out.
 				var turn = left ? Rotation.FromYaw( 180 ) : Rotation.Identity;
 				var at = corners[i].Value;
+				var radius = WheelRadius( def, front );
 
-				foreach ( var piece in wheel.Pieces )
-				{
-					var positions = piece.Positions.Select( p => at + turn * ((GtaConvert.Position( p ) - centre) * scale) ).ToArray();
-					var normals = piece.Normals.Select( n => turn * GtaConvert.Direction( n ) ).ToArray();
-					AddMesh( builder, piece, positions, normals, spinBone[i], WheelsGroup, 0 );
-				}
+				// Whole, then burst: down on its rim, smaller and off-centre, so it wobbles round as it turns.
+				foreach ( var (choice, squash, drop) in new[] { (0, 1f, 0f), (1, 0.82f, 0.18f) } )
+					foreach ( var piece in wheel.Pieces )
+					{
+						var positions = piece.Positions.Select( p =>
+						{
+							var local = turn * ((GtaConvert.Position( p ) - centre) * scale);
+							return at + new Vector3( local.x * squash, local.y, local.z * squash - radius * drop );
+						} ).ToArray();
+						var normals = piece.Normals.Select( n => turn * GtaConvert.Direction( n ) ).ToArray();
+						AddMesh( builder, piece, positions, normals, spinBone[i], TyreGroup( i ), choice );
+					}
 			}
 		}
 
 		// The "nothing" choices, after every real one (a group's choices go in the order they're added): a panel
 		// knocked off, or the body and wheels hidden on a piece that fell off.
-		foreach ( var group in panelBones.Select( p => p.Group ).Distinct().Append( BodyGroup ).Append( WheelsGroup ) )
-			AddNothing( builder, anyMaterial, group, group == BodyGroup || group == WheelsGroup ? 1 : 2 );
+		foreach ( var group in panelBones.Select( p => p.Group ).Distinct().Append( BodyGroup ) )
+			AddNothing( builder, anyMaterial, group, group == BodyGroup ? 1 : 2 );
+		if ( wheel.Pieces.Count > 0 )
+			for ( var i = 0; i < 4; i++ ) AddNothing( builder, anyMaterial, TyreGroup( i ), 2 );
 
 		GtaModelLoader.AddHulls( builder, bodyPoints );
 		return builder.Create();
 	}
 
-	internal const string BodyGroup = "body", WheelsGroup = "wheels";
+	internal const string BodyGroup = "body";
+
+	/// <summary>Each wheel's body group: 0 whole, 1 burst, 2 nothing (on a part that fell off).</summary>
+	internal static string TyreGroup( int corner ) => $"tyre_{Corners[corner].Corner}";
 
 	/// <summary>An empty choice for a body group: one triangle with no area.</summary>
 	static void AddNothing( ModelBuilder builder, Material material, string group, int choice )

@@ -15,11 +15,16 @@ Feature( F_TRANSLUCENT, 0..1, "Translucent" );
 struct VertexInput
 {
 	#include "sbox/common_vertex_input.slangh"
+	// The mesh's own baked light (the engine's vertex colour is the instance tint), by day and at night.
+	float4 vGtaDay : COLOR0 < Semantic( None ); >;
+	float4 vGtaNight : TEXCOORD5 < Semantic( None ); >;
 };
 
 struct PixelInput
 {
 	#include "sbox/common_pixel_input.slangh"
+	float4 vGtaDay : TEXCOORD8;
+	float4 vGtaNight : TEXCOORD9;
 };
 
 #if ( PROGRAM == VFX_PROGRAM_VS )
@@ -28,6 +33,8 @@ struct PixelInput
 [shader( "vertex" )] PixelInput MainVs( VertexInput v )
 {
 	PixelInput i = ProcessVertex( v );
+	i.vGtaDay = v.vGtaDay;
+	i.vGtaNight = v.vGtaNight;
 	return FinalizeVertex( i );
 }
 #endif
@@ -44,6 +51,10 @@ float4 g_vGtaTint < Default4( 1.0, 1.0, 1.0, 1.0 ); >;
 // How much of the baked per-vertex light (prelit colours on map objects) to keep, 0..1.
 float g_flGtaPrelight < Default( 0.0 ); >;
 float g_flGtaRoughness < Default( 0.85 ); >;
+// 0 by day, 1 at night: set on the scene by the time cycle. Map objects glow with their night light.
+float g_flGtaNight < Attribute( "GtaNight" ); Default( 0.0 ); >;
+// How bright that night light is.
+float g_flGtaNightGlow < Attribute( "GtaNightGlow" ); Default( 3.0 ); >;
 
 StaticCombo( S_TRANSLUCENT, F_TRANSLUCENT, Sys( ALL ) )
 
@@ -69,7 +80,7 @@ BoolAttribute( alphatest, true );
 		clip( alpha - 0.5 );
 	#endif
 
-	float3 baked = lerp( float3( 1, 1, 1 ), i.vVertexColor.rgb, g_flGtaPrelight );
+	float3 baked = lerp( float3( 1, 1, 1 ), i.vGtaDay.rgb, g_flGtaPrelight );
 
 	m.Albedo = texel.rgb * g_vGtaTint.rgb * baked;
 	m.Normal = normalize( i.vNormalWs );
@@ -79,7 +90,10 @@ BoolAttribute( alphatest, true );
 	m.AmbientOcclusion = 1;
 	m.TintMask = 1;
 	m.Opacity = alpha;
-	m.Emission = 0;
+	// After dark the game lights the map with its night prelight (lit windows, street lamps' pools); the sun and
+	// sky no longer do. Only map objects have it (prelight on).
+	float glow = g_flGtaNight * g_flGtaNightGlow * step( 0.01, g_flGtaPrelight );
+	m.Emission = texel.rgb * g_vGtaTint.rgb * SrgbGammaToLinear( i.vGtaNight.rgb ) * glow;
 	m.Transmission = 0;
 
 	return ShadingModelStandard::Shade( i, m );

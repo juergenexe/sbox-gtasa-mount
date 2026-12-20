@@ -15,6 +15,8 @@ internal sealed class ModelGeometry
 		public RwVec3[] Normals;
 		public Vector2[] UVs;
 		public Color32[] Colors;
+		/// <summary>Prelight at night (map objects), or null.</summary>
+		public Color32[] NightColors;
 		public List<int> Indices = new();
 
 		/// <summary>Skinning order bone indices and weights (four per vertex), or null.</summary>
@@ -215,6 +217,8 @@ internal sealed class ModelGeometry
 			piece.Colors = used.Select( i => g.Colors is null
 				? new Color32( 255, 255, 255, 255 )
 				: new Color32( g.Colors[i * 4], g.Colors[i * 4 + 1], g.Colors[i * 4 + 2], g.Colors[i * 4 + 3] ) ).ToArray();
+			if ( g.NightColors is { } night )
+				piece.NightColors = used.Select( i => new Color32( night[i * 4], night[i * 4 + 1], night[i * 4 + 2], night[i * 4 + 3] ) ).ToArray();
 
 			if ( skinned )
 			{

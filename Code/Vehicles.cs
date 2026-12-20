@@ -327,6 +327,8 @@ internal sealed class VehiclePrefabLoader( string model, string title, ContentRe
 
 		var collider = go.AddComponent<ModelCollider>();
 		collider.Model = body;
+		// Sheet metal, not the default concrete: bullets spark and clang off it.
+		collider.Surface = Surface.FindByName( "metal.sheet" );
 
 		var rigidbody = go.AddComponent<Rigidbody>();
 		rigidbody.EnhancedCcd = true;
@@ -385,7 +387,9 @@ internal sealed class VehiclePrefabLoader( string model, string title, ContentRe
 	Task BuildOwnCar( GameObject go, Model body, Vector3[] corners, GameObject seatObject, GameObject sit, GameObject eye, GameObject[] exits )
 	{
 		go.AddComponent<ModelRenderer>().Model = body;
-		go.AddComponent<ModelCollider>().Model = body;
+		var ownCollider = go.AddComponent<ModelCollider>();
+		ownCollider.Model = body;
+		ownCollider.Surface = Surface.FindByName( "metal.sheet" );
 		var rigidbody = go.AddComponent<Rigidbody>();
 		rigidbody.MassOverride = handling?.Mass > 0 ? handling.Mass : 1500;
 

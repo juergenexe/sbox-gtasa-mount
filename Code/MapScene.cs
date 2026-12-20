@@ -85,6 +85,11 @@ internal sealed class MapBuilder( GtaSaMount host, string resourcePath, string r
 			AddInstance( inst );
 
 		var root = new GameObject( true, "san_andreas" ) { IsStatic = true };
+
+		// No jump and drop links in the navmesh: over a map this size that's some 150,000 objects, nobody here
+		// jumps between ledges, and getting rid of them afterwards only makes the navmesh put them all back (a
+		// half-second freeze each time). Set before the navmesh is first generated, it never makes them.
+		if ( root.Scene?.NavMesh is { } nav ) nav.GenerateLinks = false;
 		var built = 0;
 		foreach ( var ((cx, cy, on, off), chunk) in _chunks )
 		{
@@ -142,6 +147,9 @@ internal sealed class MapBuilder( GtaSaMount host, string resourcePath, string r
 		var geometry = Geometry( def );
 		if ( geometry is not null )
 		{
+			// Shown only at night (lit windows, neon): bright in the dark, whatever its own colours say.
+			var nightOnly = hours.On != hours.Off && (hours.On >= 17 || hours.On < hours.Off && hours.Off <= 7);
+
 			foreach ( var piece in geometry.Pieces )
 			{
 				if ( !chunk.Buckets.TryGetValue( piece.Material, out var bucket ) )
@@ -159,6 +167,10 @@ internal sealed class MapBuilder( GtaSaMount host, string resourcePath, string r
 						Tangent = ModelGeometry.TangentFor( n ),
 						TexCoord = piece.UVs[i],
 						Color = piece.Colors[i],
+						// At night the game swaps each vertex's baked light for its night one; objects without
+						// night colours keep a dimmed day colour.
+						Night = nightOnly ? new Color32( 235, 220, 185 )
+							: piece.NightColors?[i] ?? new Color32( (byte)(piece.Colors[i].r / 3), (byte)(piece.Colors[i].g / 3), (byte)(piece.Colors[i].b / 3) ),
 					} );
 				}
 				foreach ( var index in piece.Indices ) bucket.Indices.Add( start + index );

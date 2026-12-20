@@ -59,54 +59,94 @@ public sealed class GtaPopulation : Component
 		footpaths = new NodeGrid( paths.Footpaths.Where( n => n.Links.Count > 0 ) );
 	}
 
-	TimeUntil nextNavCheck;
-
-	/// <summary>
-	/// The navmesh's jump and drop links: over a city this size that's tens of thousands of objects, and they
-	/// halve the frame rate. Nothing here needs them (people walk the game's own footpaths).
-	/// </summary>
-	void NoNavLinks()
-	{
-		if ( !nextNavCheck ) return;
-		nextNavCheck = 5;
-		if ( Scene.NavMesh is { } nav && nav.GenerateLinks ) nav.GenerateLinks = false;
-		foreach ( var link in Scene.GetAllComponents<NavMeshLink>().Select( l => l.GameObject.Parent ).Where( p => p?.Name == "Generated NavMesh Links" ).Distinct().ToList() )
-			link.DestroyImmediate(); // a plain Destroy is ignored for these generated objects
-	}
-
 	protected override void OnUpdate()
 	{
-		NoNavLinks();
 		if ( roads is null || !nextTick ) return;
 		if ( Networking.IsActive && !Networking.IsHost ) return;
 		nextTick = 0.4f;
 
+		// Nobody about (dead, waiting to respawn): leave everything where it is rather than clearing the streets.
 		var players = Scene.GetAllComponents<PlayerController>().Select( p => p.WorldPosition ).ToList();
+		if ( players.Count == 0 ) return;
 		Cull( peds, players, Scene.Camera );
 		Cull( cars, players, Scene.Camera );
-		if ( players.Count == 0 ) return;
+		SweepStrays( players );
 
-		if ( spawning ) return;
 		var anchor = Random.Shared.FromList( players );
-		if ( peds.Count < PedCount * players.Count && mount.Civilians.Count > 0 ) SpawnPed( anchor );
-		else if ( cars.Count < CarCount * players.Count && mount.TrafficCars.Count > 0 ) SpawnCar( anchor );
+		pedPool.Tick( this, WantedPeds( anchor ) );
+		carPool.Tick( this, mount.TrafficCars );
+
+		if ( peds.Count < PedCount * players.Count && pedPool.Any ) SpawnPed( anchor );
+		else if ( cars.Count < CarCount * players.Count && carPool.Any && pedPool.Any ) SpawnCar( anchor );
 	}
 
-	bool spawning;
 	readonly Dictionary<string, PrefabFile> prefabs = new();
+
+	// Like the game's streaming: only a handful of ped and car models are about at once, and now and then one is
+	// swapped for another. Making a model the first time stalls the frame, so a new one is made off to the side
+	// and only used once it's ready, instead of every spawn picking from hundreds of them.
+	readonly ModelPool pedPool = new( "npcs", 10 ), carPool = new( "vehicles", 7 );
+
+	internal sealed class ModelPool( string kind, int size )
+	{
+		readonly List<string> ready = new();
+		bool loading;
+		TimeUntil nextSwap;
+
+		public bool Any => ready.Count > 0;
+		public string Pick() => Random.Shared.FromList( ready );
+		public string Pick( IEnumerable<string> among ) => ready.Intersect( among, StringComparer.OrdinalIgnoreCase ).ToList() is { Count: > 0 } m ? Random.Shared.FromList( m ) : null;
+		public string Path( string model ) => GtaSaMount.ResourcePath( $"entities/{kind}/gtasa_{model}", ".prefab" );
+
+		/// <summary>Bring in one more model (or swap the oldest out) when it's time, from <paramref name="wanted"/>.</summary>
+		public void Tick( GtaPopulation population, IReadOnlyList<string> wanted )
+		{
+			if ( loading || wanted.Count == 0 || (ready.Count >= size && !nextSwap) ) return;
+			var fresh = wanted.Where( m => !ready.Contains( m, StringComparer.OrdinalIgnoreCase ) ).ToList();
+			if ( fresh.Count == 0 ) return;
+			_ = Load( population, Random.Shared.FromList( fresh ) );
+		}
+
+		async Task Load( GtaPopulation population, string model )
+		{
+			loading = true;
+			try
+			{
+				// Made once out of sight, so the model, its textures and its materials exist before anyone sees it.
+				var go = await population.Clone( Path( model ), new Transform( Vector3.Down * 100000 ) );
+				if ( go.IsValid() ) go.DestroyImmediate();
+				if ( go is null ) return;
+				ready.Add( model );
+				if ( ready.Count > size ) ready.RemoveAt( 0 );
+				nextSwap = ready.Count >= size ? Random.Shared.Float( 15, 30 ) : 0.5f;
+			}
+			finally { loading = false; }
+		}
+	}
+
+	/// <summary>A gang's members while the player is on its turf, so they're in the pool when they're wanted.</summary>
+	IReadOnlyList<string> WantedPeds( Vector3 player )
+	{
+		if ( GtaGangs.At( ToGta( player ) ) is { } gang && Random.Shared.Float() < 0.5f && mount.PedsOfType( $"GANG{gang + 1}" ) is { Count: > 0 } members )
+			return members;
+		return mount.Civilians;
+	}
 
 	/// <summary>The mount builds its prefabs on first use, so they're loaded before they can be cloned.</summary>
 	async Task<GameObject> Clone( string path, Transform at )
 	{
 		if ( !prefabs.TryGetValue( path, out var prefab ) )
 		{
-			spawning = true;
-			try { prefab = await ResourceLibrary.LoadAsync<PrefabFile>( path ); }
-			finally { spawning = false; }
+			prefab = await ResourceLibrary.LoadAsync<PrefabFile>( path );
 			prefabs[path] = prefab;
 		}
 
-		return prefab is null || !this.IsValid() ? null : GameObject.Clone( prefab, at );
+		if ( prefab is null || !this.IsValid() ) return null;
+		var go = GameObject.Clone( prefab, at );
+		// The mount's prefabs are made in memory, with no file behind them: networking can't refer to one, so it
+		// failed to serialize every spawn. Cut loose, the object is sent as itself.
+		go?.BreakFromPrefab();
+		return go;
 	}
 
 	protected override void OnDestroy()
@@ -131,6 +171,24 @@ public sealed class GtaPopulation : Component
 			if ( driver is { Abandoned: true } && distance > 40 * GtaConvert.Scale && !InView( camera, go.WorldPosition ) ) gone = true;
 
 			if ( gone ) { list.Remove( go ); go.Destroy(); }
+		}
+	}
+
+	TimeUntil nextSweep;
+
+	/// <summary>
+	/// People nobody keeps track of (drivers who got out, the pulled out and the scared off) cleared away once they're
+	/// far from everyone, like the game does with anyone it isn't using.
+	/// </summary>
+	void SweepStrays( List<Vector3> players )
+	{
+		if ( !nextSweep ) return;
+		nextSweep = 2;
+		var gone = Gone * GtaConvert.Scale;
+		foreach ( var ped in Scene.GetAllComponents<GtaPed>().ToList() )
+		{
+			if ( ped.IsSeated || peds.Contains( ped.GameObject ) ) continue;
+			if ( players.Min( p => p.Distance( ped.WorldPosition ) ) > gone ) ped.GameObject.Destroy();
 		}
 	}
 
@@ -167,15 +225,15 @@ public sealed class GtaPopulation : Component
 		var node = PickNode( footpaths, player );
 		if ( node is null ) return;
 
-		// In a gang's turf, most of the people about are its members.
-		var model = Random.Shared.FromList( mount.Civilians );
+		// In a gang's turf, most of the people about are its members (those the pool has).
+		var model = pedPool.Pick();
 		if ( GtaGangs.At( node.Position ) is { } gang && Random.Shared.Float() < 0.6f && mount.PedsOfType( $"GANG{gang + 1}" ) is { Count: > 0 } members )
-			model = Random.Shared.FromList( members );
+			model = pedPool.Pick( members ) ?? model;
 		var side = Random.Shared.Float( -1, 1 ) * MathF.Max( node.Width, 1 ) * 0.5f;
 		var start = ToWorld( node.Position ) + new Vector3( side, side, 0 ) * GtaConvert.Scale * 0.7f;
 		if ( Ground( start ) is not { } ground ) return;
 
-		var go = await Clone( GtaSaMount.ResourcePath( $"entities/npcs/gtasa_{model}", ".prefab" ), new Transform( ground ) );
+		var go = await Clone( pedPool.Path( model ), new Transform( ground ) );
 		if ( !go.IsValid() ) return;
 
 		var walker = go.AddComponent<GtaWalker>();
@@ -199,8 +257,8 @@ public sealed class GtaPopulation : Component
 		// Don't drop a car on top of another one.
 		if ( Scene.Trace.Sphere( 150, ground + Vector3.Up * 80, ground + Vector3.Up * 81 ).WithAnyTags( "removable", "player", "npc" ).Run().Hit ) return;
 
-		var model = Random.Shared.FromList( mount.TrafficCars );
-		var go = await Clone( GtaSaMount.ResourcePath( $"entities/vehicles/gtasa_{model}", ".prefab" ),
+		var model = carPool.Pick();
+		var go = await Clone( carPool.Path( model ),
 			new Transform( ground + Vector3.Up * 30, Rotation.LookAt( forward.WithZ( 0 ) ) ) );
 		if ( !go.IsValid() ) return;
 
@@ -212,8 +270,8 @@ public sealed class GtaPopulation : Component
 
 		// A real ped at the wheel, working the car's own pedals and steering. Without Sandbox's car (or if the ped
 		// can't sit), a stand-in in the sitting pose, and the car is steered by hand.
-		var pedModel = Random.Shared.FromList( mount.Civilians );
-		var ped = await Clone( GtaSaMount.ResourcePath( $"entities/npcs/gtasa_{pedModel}", ".prefab" ), new Transform( ground + Vector3.Up * 600 ) );
+		var pedModel = pedPool.Pick();
+		var ped = await Clone( pedPool.Path( pedModel ), new Transform( ground + Vector3.Up * 600 ) );
 		if ( !go.IsValid() ) { ped?.Destroy(); return; }
 		// Not inside the car's body even for a frame: physics would throw the two apart.
 		foreach ( var c in ped?.GetComponentsInChildren<Collider>() ?? [] ) c.Enabled = false;
@@ -254,14 +312,19 @@ public sealed class GtaWalker : Component
 			runSpeed = nav.RunSpeed;
 		}
 
-		// The game's footpaths do the steering; the navmesh agent would fight it.
-		if ( GetComponent<NavMeshAgent>() is { } agent ) agent.Enabled = false;
+		agent = GetComponent<NavMeshAgent>( true );
 	}
+
+	NavMeshAgent agent;
 
 	protected override void OnUpdate()
 	{
 		if ( IsProxy || to is null || !ped.IsValid() ) return;
 		if ( ped.Health <= 0 || ped.IsSeated ) { ped.PathVelocity = null; return; }
+
+		// The game's footpaths do the steering. The navmesh agent would hold the ped where it last was (so it walks
+		// on the spot), and the npc's own schedules switch it back on, so keep it off every frame.
+		if ( agent.IsValid() && agent.Enabled ) agent.Enabled = false;
 
 		var threat = ped.Threat;
 		var speed = threat.IsValid() ? runSpeed : walkSpeed;
@@ -411,8 +474,11 @@ public sealed class GtaDriver : Component
 
 	protected override void OnDestroy()
 	{
-		// The car went (out of range, or removed): its driver goes with it, unless they got out.
-		if ( Driver.IsValid() && Driver.IsSeated && Driver.Seat == seat ) Driver.GameObject.Destroy();
+		// The car went (out of range, or removed): its driver goes with it. The seat may already have put them
+		// out as it went, which left them hanging in the air where the car was; whoever is still by the car goes too.
+		if ( !Driver.IsValid() ) return;
+		var stillHere = Driver.IsSeated ? Driver.Seat == seat : Driver.WorldPosition.Distance( WorldPosition ) < 400;
+		if ( stillHere ) Driver.GameObject.Destroy();
 	}
 
 	protected override void OnFixedUpdate()

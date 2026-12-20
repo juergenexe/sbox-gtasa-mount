@@ -192,6 +192,7 @@ public sealed class RwGeometry
 	public RwVec3[] Normals;
 	public float[] UVs;                 // first UV set, interleaved u,v
 	public byte[] Colors;               // prelit colours, RGBA per vertex
+	public byte[] NightColors;          // the same at night (map objects), or null
 	public List<RwTriangle> Triangles = new();
 	public List<RwMaterial> Materials = new();
 
@@ -216,6 +217,7 @@ public sealed class RwGeometry
 					binMesh = child.FirstChild( data, RwId.BinMeshPlg );
 					var skin = child.FirstChild( data, RwId.SkinPlg );
 					if ( skin is not null ) g.ReadSkin( data, skin.Value );
+					if ( child.FirstChild( data, RwId.NightColours ) is { } night ) g.ReadNightColours( data, night );
 					break;
 			}
 		}
@@ -224,6 +226,14 @@ public sealed class RwGeometry
 			g.ReadBinMesh( data, binMesh.Value );
 
 		return g;
+	}
+
+	/// <summary>Night colours: uint32 present (non-zero), then RGBA per vertex.</summary>
+	void ReadNightColours( byte[] data, RwChunk chunk )
+	{
+		var r = new RwReader( data, chunk );
+		if ( r.U32() == 0 || chunk.Size < 4 + VertexCount * 4 || VertexCount == 0 ) return;
+		NightColors = r.Bytes( VertexCount * 4 ).ToArray();
 	}
 
 	void ReadStruct( byte[] data, RwChunk chunk )

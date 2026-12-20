@@ -22,6 +22,10 @@ public sealed class GtaCarDamage : Component, Component.IDamageable, Component.I
 
 	long shownLost = -1;
 
+	/// <summary>Tyres shot out, one bit per corner (fl, fr, rl, rr).</summary>
+	[Sync( SyncFlags.FromHost )] public int BurstTyres { get; private set; }
+	int shownTyres = -1;
+
 	/// <summary>The parts the game lets fall off; wings and the windscreen stay on, dented or cracked.</summary>
 	static bool Detachable( string panel ) =>
 		panel.Contains( "door" ) || panel.Contains( "bonnet" ) || panel.Contains( "boot" ) || panel.Contains( "bump" );
@@ -55,8 +59,61 @@ public sealed class GtaCarDamage : Component, Component.IDamageable, Component.I
 		if ( IsProxy || Wrecked ) return;
 
 		// Bullets chip away; explosions take most of it in one go.
-		var amount = damage.Damage * (damage.Tags.Has( "explosion" ) || damage.Tags.Has( "blast" ) ? 5 : 1f);
-		Hurt( amount, damage.Position, panelChance: damage.Damage > 40 ? 1 : 0.3f );
+		var blast = damage.Tags.Has( "explosion" ) || damage.Tags.Has( "blast" );
+		var amount = damage.Damage * (blast ? 5 : 1f);
+
+		// A shot that hits a tyre bursts it, like the game's.
+		if ( !blast && TyreAt( damage.Position ) is { } tyre && (BurstTyres & (1 << tyre)) == 0 )
+		{
+			BurstTyres |= 1 << tyre;
+			TyrePop( damage.Position );
+			Hurt( amount * 0.25f, damage.Position, panelChance: 0 );
+			return;
+		}
+
+		// The windscreen cracks at the first shot; other panels dent now and then.
+		var chance = damage.Damage > 40 ? 1 : Nearest( damage.Position, maxDistance: 60 ) is { } hit && panels[hit].Contains( "windscreen" ) ? 1 : 0.35f;
+		Hurt( amount, damage.Position, panelChance: chance );
+	}
+
+	/// <summary>The corner whose tyre is at a point, if any.</summary>
+	int? TyreAt( Vector3 point )
+	{
+		if ( !renderer.IsValid() ) return null;
+		for ( var i = 0; i < RiggedVehicleLoader.Corners.Length; i++ )
+		{
+			if ( renderer.GetBoneObject( $"wheel_{RiggedVehicleLoader.Corners[i].Corner}" ) is not { } bone ) continue;
+			if ( bone.WorldPosition.Distance( point ) < 26 ) return i;
+		}
+		return null;
+	}
+
+	[Rpc.Broadcast]
+	void TyrePop( Vector3 at )
+	{
+		// A low, pitched-down gunshot from the weapons bank stands in for the bang.
+		var file = SoundFile.Load( VehicleSoundBanks.Path( 136, 1 ) );
+		if ( file is null ) return;
+		var handle = Sound.PlayFile( file );
+		if ( !handle.IsValid() ) return;
+		handle.Position = at;
+		handle.Pitch = 0.6f;
+	}
+
+	/// <summary>A flat tyre drags that corner: the car pulls towards it and won't go as fast.</summary>
+	void DragFlatTyres()
+	{
+		if ( BurstTyres == 0 || GetComponent<Rigidbody>() is not { } body || !renderer.IsValid() ) return;
+		for ( var i = 0; i < 4; i++ )
+		{
+			if ( (BurstTyres & (1 << i)) == 0 ) continue;
+			if ( renderer.GetBoneObject( $"wheel_{RiggedVehicleLoader.Corners[i].Corner}" ) is not { } bone ) continue;
+			var at = bone.WorldPosition;
+			var velocity = body.GetVelocityAtPoint( at ).WithZ( 0 );
+			if ( velocity.Length < 20 ) continue;
+			// About 2 m/s² of drag per flat, at that corner.
+			body.ApplyForceAt( at, -velocity.Normal * body.Mass * 2f * GtaConvert.Scale );
+		}
 	}
 
 	void ICollisionListener.OnCollisionStart( Collision collision )
@@ -91,7 +148,7 @@ public sealed class GtaCarDamage : Component, Component.IDamageable, Component.I
 	}
 
 	/// <summary>The intact (or, with <paramref name="damaged"/>, the smashed) panel closest to a point on the car, by index.</summary>
-	int? Nearest( Vector3 point, bool damaged = false )
+	int? Nearest( Vector3 point, bool damaged = false, float maxDistance = 120 )
 	{
 		int? best = null;
 		var bestDistance = float.MaxValue;
@@ -102,12 +159,13 @@ public sealed class GtaCarDamage : Component, Component.IDamageable, Component.I
 			var d = bone.WorldPosition.Distance( point );
 			if ( d < bestDistance ) { bestDistance = d; best = i; }
 		}
-		return bestDistance < 120 ? best : null;
+		return bestDistance < maxDistance ? best : null;
 	}
 
 	protected override void OnFixedUpdate()
 	{
 		if ( IsProxy || Wrecked ) return;
+		DragFlatTyres();
 
 		// On fire: it burns down on its own, then goes up.
 		if ( Health < FireBelow ) Health = MathF.Max( 0, Health - BurnPerSecond * Time.Delta );
@@ -118,6 +176,7 @@ public sealed class GtaCarDamage : Component, Component.IDamageable, Component.I
 	{
 		Wrecked = true;
 		DamagedPanels = (1L << Math.Min( panels.Count, 63 )) - 1;
+		BurstTyres = 0b1111; // burnt out, down on its rims
 
 		// The blast takes some of it apart.
 		for ( var i = 0; i < panels.Count && i < 63; i++ )
@@ -198,6 +257,13 @@ public sealed class GtaCarDamage : Component, Component.IDamageable, Component.I
 			shownLost = LostPanels;
 		}
 
+		if ( BurstTyres != shownTyres )
+		{
+			for ( var i = 0; i < 4; i++ )
+				renderer.SetBodyGroup( RiggedVehicleLoader.TyreGroup( i ), (BurstTyres & (1 << i)) != 0 ? 1 : 0 );
+			shownTyres = BurstTyres;
+		}
+
 		if ( Wrecked && !shownWreck )
 		{
 			shownWreck = true;
@@ -241,7 +307,7 @@ public sealed class GtaCarDamage : Component, Component.IDamageable, Component.I
 
 		// Just this panel, smashed: no body, no wheels, no other panels.
 		part.SetBodyGroup( RiggedVehicleLoader.BodyGroup, 1 );
-		part.SetBodyGroup( RiggedVehicleLoader.WheelsGroup, 1 );
+		for ( var i = 0; i < 4; i++ ) part.SetBodyGroup( RiggedVehicleLoader.TyreGroup( i ), 2 );
 		foreach ( var other in panels ) part.SetBodyGroup( other, other == panel ? 1 : 2 );
 		if ( Wrecked ) Char( part );
 

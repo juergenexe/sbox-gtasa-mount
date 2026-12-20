@@ -195,6 +195,7 @@ public sealed class GtaRadio : Component
 	readonly Queue<RadioLibrary.Track> upcoming = new();
 	TimeUntil retuneAt;
 	TimeSince sinceBanner = 100;
+	SoundHandle hiss; // the static between stations: a looping sound, so it has to be stopped
 
 	static RadioLibrary Library => (Sandbox.Mounting.Directory.Get( "gtasa" ) as GtaSaMount)?.Radio;
 
@@ -233,6 +234,7 @@ public sealed class GtaRadio : Component
 		if ( retunePending && retuneAt )
 		{
 			retunePending = false;
+			StopHiss();
 			Tune();
 		}
 
@@ -389,6 +391,7 @@ public sealed class GtaRadio : Component
 		finished = false;
 		seekIntoFirst = false;
 		upcoming.Clear();
+		StopHiss();
 		Release( ref playing, ref playingFile );
 		Release( ref queued, ref queuedFile );
 	}
@@ -422,14 +425,22 @@ public sealed class GtaRadio : Component
 	}
 
 	/// <summary>A burst of static while the dial turns.</summary>
-	static void Static()
+	void Static()
 	{
+		StopHiss();
 		var file = SoundFile.Load( VehicleSoundBanks.Path( 52, Random.Shared.Int( 0, 3 ) ) );
 		if ( file is null ) return;
 		var handle = Sound.PlayFile( file );
 		if ( !handle.IsValid() ) return;
 		handle.ListenLocal = true;
 		handle.Volume = 0.5f;
+		hiss = handle;
+	}
+
+	void StopHiss()
+	{
+		if ( hiss.IsValid() ) hiss.Stop();
+		hiss = default;
 	}
 
 	/// <summary>The station's name at the top of the screen for a few seconds, like the game shows it.</summary>

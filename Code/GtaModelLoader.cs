@@ -180,6 +180,8 @@ internal struct GtaVertex
 	[VertexLayout.Tangent] public Vector4 Tangent;
 	[VertexLayout.TexCoord( 0 )] public Vector2 TexCoord;
 	[VertexLayout.Color] public Color32 Color;
+	/// <summary>The baked light at night (map objects); black for none. The shader fades to it after dark.</summary>
+	[VertexLayout.TexCoord( 5 )] public Color32 Night;
 }
 
 /// <summary>Vertex layout for skinned peds.</summary>
@@ -192,4 +194,6 @@ internal struct GtaSkinnedVertex
 	[VertexLayout.Color] public Color32 Color;
 	[VertexLayout.BlendIndices] public Color32 BlendIndices;
 	[VertexLayout.BlendWeight] public Color32 BlendWeights;
+	/// <summary>Unused on peds and cars (black), but the shader reads it for every mesh.</summary>
+	[VertexLayout.TexCoord( 5 )] public Color32 Night;
 }
