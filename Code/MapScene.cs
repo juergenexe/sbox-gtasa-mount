@@ -277,11 +277,14 @@ internal sealed class MapBuilder( GtaSaMount host, string resourcePath, string r
 
 		var verts = new List<GtaVertex>();
 		var indices = new List<int>();
+		var volumes = new GameObject( root, true, "water volumes" ) { IsStatic = true };
 		foreach ( var poly in polys )
 		{
 			var cx = poly.Average( p => p.X );
 			var cy = poly.Average( p => p.Y );
 			if ( area is { } a && !a.Contains( new Vector3( cx, cy, 0 ) ) ) continue;
+
+			AddWaterVolume( volumes, poly );
 
 			var start = verts.Count;
 			foreach ( var p in poly )
@@ -314,6 +317,28 @@ internal sealed class MapBuilder( GtaSaMount host, string resourcePath, string r
 		var water = waterModel.Create();
 		keep.Add( water );
 		go.AddComponent<ModelRenderer>().Model = water;
+	}
+
+	const float WaterDepth = 60; // metres: down to the sea bed nearly everywhere
+
+	/// <summary>
+	/// Something to swim in under each water polygon: a trigger tagged as water, which s&amp;box's swim movement and
+	/// buoyancy look for. Cars (removable) are left to sink, like the game's.
+	/// </summary>
+	static void AddWaterVolume( GameObject parent, RwVec3[] poly )
+	{
+		var bounds = BBox.FromPoints( poly.Select( p => GtaConvert.Position( p ) ) );
+		var depth = WaterDepth * GtaConvert.Scale;
+		var top = bounds.Maxs.z;
+
+		var go = new GameObject( parent, true, "water" ) { IsStatic = true };
+		go.Tags.Add( "water" );
+		go.WorldPosition = new Vector3( bounds.Center.x, bounds.Center.y, top - depth / 2 );
+		var box = go.AddComponent<BoxCollider>();
+		box.IsTrigger = true;
+		box.Scale = new Vector3( MathF.Max( bounds.Size.x, 1 ), MathF.Max( bounds.Size.y, 1 ), depth );
+		var water = go.AddComponent<WaterVolume>();
+		water.IgnoreTags.Add( "removable" );
 	}
 
 	/// <summary>Add a triangle facing up, whatever order its corners came in.</summary>

@@ -91,6 +91,23 @@ public sealed class GtaPlayerBody : Component, Component.IDamageable.IEvents
 		body.Animation.Graph = Graph.Load( GtaSaMount.ResourcePath( GtaSaMount.GraphPath( ped ), ".ag" ) );
 	}
 
+	/// <summary>How far below the surface CJ's feet hang while he swims on top: head and shoulders out, like the game.</summary>
+	const float FloatDepth = 1.1f;
+
+	protected override void OnFixedUpdate()
+	{
+		// Afloat at the surface unless diving (crouch): s&box's swimming leaves you wherever you stopped.
+		if ( !Controller.IsValid() || Controller.IsProxy || !Controller.IsSwimming || Input.Down( "duck" ) ) return;
+		if ( GtaWater.SurfaceAt( Scene, WorldPosition ) is not { } surface || Controller.Body is not { } rb ) return;
+		var target = surface - FloatDepth * GtaConvert.Scale;
+		var z = WorldPosition.z;
+		if ( z >= target ) return;
+		// Bob back up (the swim movement overrides velocity, so move the body itself).
+		var root = Controller.GameObject;
+		root.WorldPosition = root.WorldPosition.WithZ( MathX.Lerp( z, target, MathF.Min( 1, Time.Delta * 3 ) ) );
+		if ( rb.Velocity.z < 0 ) rb.Velocity = rb.Velocity.WithZ( 0 );
+	}
+
 	protected override void OnUpdate()
 	{
 		if ( !Controller.IsValid() || !body.IsValid() ) return;
@@ -127,7 +144,9 @@ public sealed class GtaPlayerBody : Component, Component.IDamageable.IEvents
 			seat = Scene.GetAllComponents<BaseChair>().FirstOrDefault( c => c.GetOccupant() == Controller );
 		}
 		var driving = seat.IsValid() && seat.GetOccupant() == Controller;
-		var falling = !driving && !Controller.IsOnGround && velocity.z < -120;
+		var swimming = !driving && Controller.IsSwimming;
+		var underwater = swimming && GtaWater.SurfaceAt( Scene, WorldPosition ) is { } surface && WorldPosition.z < surface - FloatDepth * GtaConvert.Scale - 30;
+		var falling = !driving && !swimming && !Controller.IsOnGround && velocity.z < -120;
 
 		if ( driving && seat.SeatPosition.IsValid() )
 		{
@@ -146,6 +165,8 @@ public sealed class GtaPlayerBody : Component, Component.IDamageable.IEvents
 			body.Animation.Parameters.Set( PedGraphLoader.Speed, driving ? 0 : velocity.WithZ( 0 ).Length );
 			body.Animation.Parameters.Set( PedGraphLoader.Seated, driving );
 			body.Animation.Parameters.Set( PedGraphLoader.Falling, falling );
+			body.Animation.Parameters.Set( PedGraphLoader.Swimming, swimming );
+			body.Animation.Parameters.Set( PedGraphLoader.Underwater, underwater );
 		}
 
 		// Our own body only shows in third person; in first person it still casts its shadow.
@@ -292,5 +313,31 @@ public sealed class GtaCorpse : Component
 	protected override void OnDestroy()
 	{
 		if ( Ped.IsValid() ) Ped.Destroy();
+	}
+}
+
+/// <summary>Where the water's surface is, from the map's water volumes.</summary>
+public static class GtaWater
+{
+	static Scene cachedFor;
+	static List<(BBox Bounds, float Top)> volumes;
+
+	public static float? SurfaceAt( Scene scene, Vector3 at )
+	{
+		if ( scene is null ) return null;
+		if ( cachedFor != scene || volumes is null || volumes.Count == 0 && Time.Now % 5 < Time.Delta )
+		{
+			cachedFor = scene;
+			volumes = scene.GetAllComponents<WaterVolume>()
+				.Select( w => w.GetComponent<BoxCollider>() )
+				.Where( b => b.IsValid() )
+				.Select( b => { var c = b.WorldPosition; var h = b.Scale / 2; return (new BBox( c - h, c + h ), c.z + h.z); } )
+				.ToList();
+		}
+
+		foreach ( var (bounds, top) in volumes )
+			if ( at.x >= bounds.Mins.x && at.x <= bounds.Maxs.x && at.y >= bounds.Mins.y && at.y <= bounds.Maxs.y && at.z <= top + 100 && at.z >= bounds.Mins.z )
+				return top;
+		return null;
 	}
 }

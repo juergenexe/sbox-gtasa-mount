@@ -233,6 +233,11 @@ internal sealed class PedGraphLoader( string model ) : ResourceLoader<GtaSaMount
 	public const string DeathAnim = "KO_shot_front";
 	public const float DeathSeconds = 1.6f;
 
+	/// <summary>The player swims: treading water, breaststroke, front crawl, and under the surface.</summary>
+	public const string Swimming = "swimming", Underwater = "underwater";
+	public static readonly (string Ifp, string Anim) Tread = ("ped", "Swim_Tread"), Breast = ("swim", "Swim_Breast"), Crawl = ("swim", "SWIM_crawl"), Under = ("swim", "Swim_Under");
+	public static readonly (string, string)[] SwimAnims = [Tread, Breast, Crawl, Under];
+
 	protected override object Load()
 	{
 		var skeleton = Skeleton.Load( GtaSaMount.ResourcePath( GtaSaMount.SkeletonPath( model ), ".skel" ) );
@@ -256,9 +261,22 @@ internal sealed class PedGraphLoader( string model ) : ResourceLoader<GtaSaMount
 			.Add( moves.RunSpeed, ClipNode( moves.Run, true ) )
 			.Add( moves.SprintSpeed, ClipNode( moves.Sprint, true ) );
 
-		return builder.Create( builder.Selector()
+		var selector = builder.Selector()
 			.Add( ClipNode( ("ped", DeathAnim), false ), dying )
-			.Add( ClipNode( ("ped", SitAnim), true ), seated )
+			.Add( ClipNode( ("ped", SitAnim), true ), seated );
+
+		if ( model == GtaSaMount.PlayerModel )
+		{
+			var swim = builder.BlendSpace( speed )
+				.Add( 0, ClipNode( Tread, true ) )
+				.Add( 110, ClipNode( Breast, true ) )
+				.Add( 260, ClipNode( Crawl, true ) );
+			selector.Add( builder.Selector()
+				.Add( ClipNode( Under, true ), builder.BoolParameter( Underwater ) )
+				.Add( swim, builder.Constant( true ) ), builder.BoolParameter( Swimming ) );
+		}
+
+		return builder.Create( selector
 			.Add( ClipNode( ("ped", FallAnim), true ), falling )
 			.Add( locomotion, builder.Constant( true ) ), Path );
 	}

@@ -478,7 +478,9 @@ public sealed class GtaSaMount : BaseGameMount
 
 		add( ResourceType.AnimationSkeleton, SkeletonPath( model ), new PedSkeletonLoader( model ) );
 
-		foreach ( var (ifp, anim) in new[] { moves.Idle, moves.Walk, moves.Run, moves.Sprint, ("ped", PedGraphLoader.DeathAnim), ("ped", PedGraphLoader.SitAnim), ("ped", PedGraphLoader.FallAnim) } )
+		var clips = new List<(string, string)> { moves.Idle, moves.Walk, moves.Run, moves.Sprint, ("ped", PedGraphLoader.DeathAnim), ("ped", PedGraphLoader.SitAnim), ("ped", PedGraphLoader.FallAnim) };
+		if ( model == PlayerModel ) clips.AddRange( PedGraphLoader.SwimAnims );
+		foreach ( var (ifp, anim) in clips )
 		{
 			var loop = anim != PedGraphLoader.DeathAnim;
 			add( ResourceType.AnimationClip, ClipPath( model, ifp, anim ), new PedClipLoader( model, ifp, anim, loop ) );
