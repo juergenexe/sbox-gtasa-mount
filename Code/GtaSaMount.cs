@@ -59,6 +59,13 @@ public sealed class GtaSaMount : BaseGameMount
 
 	internal SfxArchive Sfx { get; private set; }
 
+	List<TimeCycFile.Weather> _timeCycle;
+
+	/// <summary>Every weather in data/timecyc.dat, for the map's day and night.</summary>
+	internal List<TimeCycFile.Weather> TimeCycle => _timeCycle ??= _files.TryGetValue( "data/timecyc.dat", out var path )
+		? TimeCycFile.Parse( ReadText( path ) )
+		: new();
+
 	RadioLibrary _radio;
 
 	/// <summary>The radio stations, indexed the first time a car radio is switched on.</summary>

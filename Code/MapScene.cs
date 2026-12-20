@@ -20,17 +20,25 @@ internal sealed class MapSceneLoader( string region ) : SceneLoader<GtaSaMount>
 		("maps/countryside", "Countryside", "country", new RwVec3( 2290f, 90f, 28f )),
 	];
 
+	/// <summary>
+	/// The models the scene was built with. The built scene refers to them by name only, so something has to
+	/// hold on to them until it's gone, or they can be collected and the map comes up as error models.
+	/// </summary>
+	readonly List<Model> _models = new();
+
 	protected override void BuildScene()
 	{
 		var map = Maps.First( m => m.Region == region );
-		new MapBuilder( Host, Path, region ).Build( map.Spawn );
+		_models.Clear();
+		new MapBuilder( Host, Path, region, _models ).Build( map.Spawn );
 	}
+
+	protected override void OnSceneUnloaded() => _models.Clear();
 }
 
-internal sealed class MapBuilder( GtaSaMount host, string resourcePath, string region )
+internal sealed class MapBuilder( GtaSaMount host, string resourcePath, string region, List<Model> keep )
 {
 	const float ChunkSize = 500f; // metres
-	const int NoonHour = 12;
 
 	sealed class Bucket
 	{
@@ -46,7 +54,8 @@ internal sealed class MapBuilder( GtaSaMount host, string resourcePath, string r
 	}
 
 	readonly Dictionary<string, ModelGeometry> _geometry = new( StringComparer.OrdinalIgnoreCase );
-	readonly Dictionary<(int, int), Chunk> _chunks = new();
+	/// <summary>Chunks by grid cell and the hours their objects show (0, 0 for always).</summary>
+	readonly Dictionary<(int X, int Y, int On, int Off), Chunk> _chunks = new();
 
 	public void Build( RwVec3 spawn )
 	{
@@ -58,9 +67,16 @@ internal sealed class MapBuilder( GtaSaMount host, string resourcePath, string r
 
 		var root = new GameObject( true, "san_andreas" ) { IsStatic = true };
 		var built = 0;
-		foreach ( var ((cx, cy), chunk) in _chunks )
+		foreach ( var ((cx, cy, on, off), chunk) in _chunks )
 		{
-			CreateChunk( root, $"chunk_{cx}_{cy}", chunk );
+			var timed = on != off;
+			var go = CreateChunk( root, timed ? $"chunk_{cx}_{cy}_hours_{on}_{off}" : $"chunk_{cx}_{cy}", chunk );
+			if ( timed )
+			{
+				var t = go.AddComponent<GtaTimedObject>();
+				t.On = on;
+				t.Off = off;
+			}
 			built++;
 		}
 
@@ -99,9 +115,9 @@ internal sealed class MapBuilder( GtaSaMount host, string resourcePath, string r
 	void AddInstance( (IplInstance Inst, IdeFile.ModelDef Def) placed )
 	{
 		var (inst, def) = placed;
-		if ( !def.VisibleAt( NoonHour ) ) return;
-
-		var key = ((int)MathF.Floor( inst.Position.X / ChunkSize ), (int)MathF.Floor( inst.Position.Y / ChunkSize ));
+		// Objects shown only at some hours go in chunks of their own, which the time cycle switches on and off.
+		var hours = def.Time is { } t && t.On != t.Off ? t : (On: 0, Off: 0);
+		var key = ((int)MathF.Floor( inst.Position.X / ChunkSize ), (int)MathF.Floor( inst.Position.Y / ChunkSize ), hours.On, hours.Off);
 		if ( !_chunks.TryGetValue( key, out var chunk ) ) _chunks[key] = chunk = new Chunk();
 
 		var geometry = Geometry( def );
@@ -130,7 +146,8 @@ internal sealed class MapBuilder( GtaSaMount host, string resourcePath, string r
 			}
 		}
 
-		if ( host.GetCollision( def.Model ) is { } col )
+		// Timed objects overlap their always-there twins (a lit window over a dark one): one collision is enough.
+		if ( hours.On == hours.Off && host.GetCollision( def.Model ) is { } col )
 			AddCollision( chunk, col, inst );
 	}
 
@@ -183,7 +200,7 @@ internal sealed class MapBuilder( GtaSaMount host, string resourcePath, string r
 		foreach ( var f in BoxFaces ) chunk.CollisionIndices.Add( start + f );
 	}
 
-	void CreateChunk( GameObject root, string name, Chunk chunk )
+	GameObject CreateChunk( GameObject root, string name, Chunk chunk )
 	{
 		var go = new GameObject( root, true, name ) { IsStatic = true };
 
@@ -202,6 +219,7 @@ internal sealed class MapBuilder( GtaSaMount host, string resourcePath, string r
 
 			var renderer = go.AddComponent<ModelRenderer>();
 			renderer.Model = builder.Create();
+			keep.Add( renderer.Model );
 		}
 
 		if ( chunk.CollisionIndices.Count > 0 )
@@ -216,8 +234,11 @@ internal sealed class MapBuilder( GtaSaMount host, string resourcePath, string r
 			physics.AddCollisionMesh( chunk.CollisionVertices, indices );
 			var collider = go.AddComponent<ModelCollider>();
 			collider.Model = physics.Create();
+			keep.Add( collider.Model );
 			collider.Static = true;
 		}
+
+		return go;
 	}
 
 	void CreateWater( GameObject root )
@@ -271,7 +292,9 @@ internal sealed class MapBuilder( GtaSaMount host, string resourcePath, string r
 		var go = new GameObject( root, true, "water" ) { IsStatic = true };
 		var waterModel = Model.Builder.WithName( $"{resourcePath}/water" );
 		waterModel.AddMesh( mesh );
-		go.AddComponent<ModelRenderer>().Model = waterModel.Create();
+		var water = waterModel.Create();
+		keep.Add( water );
+		go.AddComponent<ModelRenderer>().Model = water;
 	}
 
 	/// <summary>Add a triangle facing up, whatever order its corners came in.</summary>
@@ -282,7 +305,8 @@ internal sealed class MapBuilder( GtaSaMount host, string resourcePath, string r
 		indices.Add( a ); indices.Add( b ); indices.Add( c );
 	}
 
-	static void CreateLighting( GameObject root )
+	/// <summary>Sun, sky, ambient light and fog, all run by the game's time cycle.</summary>
+	void CreateLighting( GameObject root )
 	{
 		var sun = new GameObject( root, true, "sun" );
 		sun.WorldRotation = Rotation.From( 55, 35, 0 );
@@ -291,7 +315,38 @@ internal sealed class MapBuilder( GtaSaMount host, string resourcePath, string r
 		light.LightColor = new Color( 1f, 0.93f, 0.8f ) * 2.2f;
 
 		var sky = new GameObject( root, true, "sky" );
-		sky.AddComponent<SkyBox2D>();
-		sky.AddComponent<AmbientLight>().Color = new Color( 0.35f, 0.38f, 0.45f );
+		var skybox = sky.AddComponent<SkyBox2D>();
+		var ambient = sky.AddComponent<AmbientLight>();
+		ambient.Color = new Color( 0.35f, 0.38f, 0.45f );
+
+		var fog = sky.AddComponent<Fog>();
+		fog.FogEnabled = true;
+		fog.DistanceEnabled = true;
+		fog.Mode = Sandbox.Rendering.FogMode.Distance;
+		fog.HeightEnabled = false;
+		fog.ColorSource = FogColorSource.Constant;
+		fog.MaximumOpacity = 0.85f;
+
+		// The time cycle's colour filter, in a volume that covers everything.
+		var grading = new GameObject( root, true, "colour_filter" );
+		var volume = grading.AddComponent<PostProcessVolume>();
+		var shape = volume.SceneVolume;
+		shape.Type = Sandbox.Volumes.SceneVolume.VolumeTypes.Infinite;
+		volume.SceneVolume = shape;
+		var filter = grading.AddComponent<ColorGrading>();
+		filter.GradingMethod = ColorGrading.GradingType.None;
+		filter.ColorSpace = ColorGrading.ColorSpaceEnum.RGB;
+		filter.Enabled = false;
+
+		var clock = new GameObject( root, true, "time" ) { NetworkMode = NetworkMode.Object };
+		var cycle = clock.AddComponent<GtaTimeCycle>();
+		cycle.Sun = light;
+		cycle.Ambient = ambient;
+		cycle.Sky = skybox;
+		cycle.Fog = fog;
+		cycle.Filter = filter;
+		cycle.Weather = 0;
+		cycle.PreviousWeather = 0;
+		cycle.Hour = 12;
 	}
 }
