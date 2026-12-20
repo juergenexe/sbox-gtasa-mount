@@ -20,6 +20,12 @@ public sealed class GtaPed : BaseNpc
 	[Property] public float ChatterRange { get; set; } = 400;
 
 
+	/// <summary>Set while something walks the ped along the game's footpaths: it drives the walk animation.</summary>
+	public Vector3? PathVelocity { get; set; }
+
+	/// <summary>What the ped is running from, if anything.</summary>
+	public GameObject Threat => Fear > 0 && scaredOf.IsValid() ? scaredOf : null;
+
 	TimeUntil nextChatter;
 	GameObject attacker;
 	SoundHandle voice;
@@ -46,7 +52,7 @@ public sealed class GtaPed : BaseNpc
 		}
 
 		if ( !Renderer.IsValid() || !Renderer.Animation.IsValid ) return;
-		Renderer.Animation.Parameters.Set( PedGraphLoader.Speed, Animation.MoveVelocity.WithZ( 0 ).Length );
+		Renderer.Animation.Parameters.Set( PedGraphLoader.Speed, (PathVelocity ?? Animation.MoveVelocity).WithZ( 0 ).Length );
 		Renderer.Animation.Parameters.Set( PedGraphLoader.Seated, Seated );
 	}
 

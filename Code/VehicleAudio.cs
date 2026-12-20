@@ -191,6 +191,16 @@ public sealed class GtaVehicleAudio : Component, Component.ICollisionListener
 			skidSpeed = MathF.Abs( Vector3.Dot( velocity, WorldRotation.Right ) );
 		}
 
+		// An AI driver (traffic) isn't in the seat as far as the car knows, but its engine is running all the same.
+		if ( AiDriving && !occupant.IsValid() )
+		{
+			engineOn = true;
+			throttle = MathF.Abs( forwardSpeed ) > 20;
+			reversing = false;
+			gear = (int)(speedFraction * 5);
+		}
+		if ( aiHorn && aiHornUntil ) { aiHorn = false; hornDown = false; }
+
 		UpdateDoorsAndStarter( occupant, engineOn );
 		UpdateEngine( engineOn, throttle, reversing, gear, speedFraction );
 		UpdateDriverInput( occupant );
@@ -290,6 +300,21 @@ public sealed class GtaVehicleAudio : Component, Component.ICollisionListener
 	}
 
 	[Rpc.Broadcast( NetFlags.Unreliable )] void SetHorn( bool down ) => hornDown = down;
+
+	/// <summary>Set by an AI driver: the engine runs with nobody in the seat.</summary>
+	[Sync] public bool AiDriving { get; set; }
+
+	bool aiHorn;
+	TimeUntil aiHornUntil;
+
+	/// <summary>A blast of the horn from an AI driver, heard by everyone.</summary>
+	[Rpc.Broadcast( NetFlags.Unreliable )]
+	public void Honk( float seconds )
+	{
+		hornDown = true;
+		aiHorn = true;
+		aiHornUntil = seconds;
+	}
 	[Rpc.Broadcast] void SetSiren( bool on ) => sirenOn = on;
 
 	void ICollisionListener.OnCollisionStart( Collision collision )

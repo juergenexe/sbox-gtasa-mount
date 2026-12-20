@@ -155,7 +155,7 @@ public sealed class GtaSaMount : BaseGameMount
 		// Mounting again starts over: lookups cached while nothing was indexed would otherwise stay "not found".
 		_content.Clear(); _models.Clear(); _modelsById.Clear(); _txdParents.Clear(); _ifpSources.Clear(); _moveNames.Clear();
 		_txds.Clear(); _textures.Clear(); _materials.Clear(); _ifps.Clear(); _rigs.Clear(); _moves.Clear();
-		_timeCycle = null; _fontWidths = null; _gxt = null; _zones = null;
+		_timeCycle = null; _fontWidths = null; _gxt = null; _zones = null; _paths = null; _trafficCars = null; _civilians = null;
 
 		IndexArchives();
 		IndexLooseFiles();
@@ -338,6 +338,40 @@ public sealed class GtaSaMount : BaseGameMount
 		add( ResourceType.Model, $"peds/{PlayerModel}", new PlayerModelLoader( PlayerModelLoader.StartingClothes ) );
 		RegisterPed( add, PlayerModel, player with { Model = PlayerModel } );
 	}
+
+	PathNetwork _paths;
+	List<string> _trafficCars, _civilians;
+
+	/// <summary>The game's road and footpath network (data/Paths), read the first time something needs it.</summary>
+	internal PathNetwork Paths => _paths ??= PathNetwork.Read( a =>
+		_files.TryGetValue( $"data/Paths/NODES{a}.DAT", out var path ) ? _fs.ReadAllBytes( path ).ToArray() : null );
+
+	/// <summary>Ordinary road cars for traffic: no emergency services, army, race or work vehicles.</summary>
+	internal List<string> TrafficCars => _trafficCars ??= _models.Values
+		.Where( d => d.Kind == "vehicles" && d.VehicleType == "car" && !NotTraffic.Contains( d.Model ) && _content.ContainsKey( $"{d.Model}.dff" ) )
+		.Select( d => d.Model.ToLowerInvariant() ).Distinct().OrderBy( m => m ).ToList();
+
+	static readonly HashSet<string> NotTraffic = new( StringComparer.OrdinalIgnoreCase )
+	{
+		"copcarla", "copcarsf", "copcarvg", "copcarru", "ambulan", "firetruk", "firela", "fbiranch", "fbitruck", "enforcer", "swatvan",
+		"barracks", "patriot", "rhino", "securica", "hotring", "hotrina", "hotrinb", "bloodra", "monster", "monstera", "monsterb",
+		"dumper", "dozer", "combine", "tug", "baggage", "caddy", "kart", "mower", "sweeper", "bandito", "vortex", "rcbandit", "rcbaron",
+		"rcraider", "rcgoblin", "rctiger", "rccam", "vortex", "artict1", "artict2", "artict3", "petrotr", "freiflat", "freibox",
+		"streak", "streakc", "freight", "tram", "utiltr1", "bagboxa", "bagboxb", "tugstair", "farmtr1", "packer", "hustler", "cement",
+		"linerun", "roadtrain", "dft30", "flatbed", "towtruck", "trash", "romero", "stretch", "bus", "coach", "journey", "camper",
+		"andromed", "at400", "hydra", "kart", "duneride", "sandking", "mrwhoop", "hotdog", "newsvan", "topfun", "boxville", "boxburg",
+		"securica", "pony", "rumpo", "yankee", "mule", "benson", "berkley", "squalo",
+	};
+
+	/// <summary>Ordinary people for the streets: civilians, not cops, gangs or story characters.</summary>
+	internal List<string> Civilians => _civilians ??= _models.Values
+		.Where( d => d.Kind == "peds" && d.PedType is "CIVMALE" or "CIVFEMALE" && _content.ContainsKey( $"{d.Model}.dff" ) && !d.Model.StartsWith( "cs", StringComparison.OrdinalIgnoreCase ) )
+		.Select( d => d.Model.ToLowerInvariant() ).Distinct().OrderBy( m => m ).ToList();
+
+	/// <summary>Peds of one type from peds.ide, e.g. GANG2 (Grove Street Families) or COP.</summary>
+	internal List<string> PedsOfType( string pedType ) => _models.Values
+		.Where( d => d.Kind == "peds" && string.Equals( d.PedType, pedType, StringComparison.OrdinalIgnoreCase ) && _content.ContainsKey( $"{d.Model}.dff" ) )
+		.Select( d => d.Model.ToLowerInvariant() ).Distinct().OrderBy( m => m ).ToList();
 
 	internal ContentRef? FindContent( string fileName ) => _content.TryGetValue( fileName, out var source ) ? source : null;
 
