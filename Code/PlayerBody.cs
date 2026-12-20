@@ -32,7 +32,7 @@ public sealed class GtaPlayers : Component
 	}
 }
 
-public sealed class GtaPlayerBody : Component
+public sealed class GtaPlayerBody : Component, Component.IDamageable.IEvents
 {
 	/// <summary>The ped you play as on San Andreas maps (any ped's model name; cj for CJ). Others see it too.</summary>
 	[ConVar( "gtasa_skin", Saved = true, Help = "Play as any San Andreas ped on its maps, e.g. gtasa_skin fam1. gtasa_skin cj for CJ." )]
@@ -152,6 +152,47 @@ public sealed class GtaPlayerBody : Component
 		body.RenderType = local && !Controller.ThirdPerson ? ModelRenderer.ShadowRenderType.ShadowsOnly : ModelRenderer.ShadowRenderType.On;
 	}
 
+	/// <summary>Swap Sandbox's corpse (a copy of its citizen) for this ped's own ragdoll.</summary>
+	void LeaveCorpse()
+	{
+		if ( !body.IsValid() || body.Model is null || body.Model.IsError || Scene is null || !Scene.IsValid() ) return;
+
+		var at = body.WorldPosition;
+		var copy = Scene.FindAllWithTag( "ragdoll" )
+			.Where( o => o.Name == "Ragdoll" && o.GetComponent<GtaCorpse>() is null && o.WorldPosition.Distance( at ) < 250 )
+			.OrderBy( o => o.WorldPosition.Distance( at ) ).FirstOrDefault();
+		if ( copy is null ) return;
+
+		var ped = new GameObject( true, "gta corpse" ) { WorldTransform = body.WorldTransform };
+		ped.Tags.Add( "ragdoll" );
+		var renderer = ped.AddComponent<SkinnedModelRenderer>();
+		renderer.Model = body.Model;
+		renderer.UseAnimGraph = false;
+		renderer.CreateBoneObjects = true;
+
+		var physics = ped.AddComponent<ModelPhysics>();
+		physics.Model = body.Model;
+		physics.Renderer = renderer;
+		physics.CopyBonesFrom( body, true );
+
+		// Thrown like Sandbox threw its corpse, which then stops being simulated.
+		if ( copy.GetComponent<ModelPhysics>() is { } thrown )
+		{
+			if ( thrown.PhysicsGroup is { } from && physics.PhysicsGroup is { } to )
+			{
+				var bodies = from.Bodies.ToList();
+				if ( bodies.Count > 0 )
+				{
+					to.Velocity = bodies.Aggregate( Vector3.Zero, ( v, b ) => v + b.Velocity ) / bodies.Count;
+					to.AngularVelocity = bodies[0].AngularVelocity;
+				}
+			}
+			thrown.Enabled = false;
+		}
+
+		copy.AddComponent<GtaCorpse>().Ped = ped;
+	}
+
 	BaseChair seat;
 	TimeSince sinceSeatCheck = 1;
 	float footLift;
@@ -159,6 +200,12 @@ public sealed class GtaPlayerBody : Component
 	protected override void OnPreRender()
 	{
 		foreach ( var r in Citizen() ) r.SceneObject?.RenderingEnabled = false;
+	}
+
+	/// <summary>Sandbox announces the death after making its corpse and before removing the player: swap it then.</summary>
+	void Component.IDamageable.IEvents.OnDied( Component.IDamageable.DeathEvent death )
+	{
+		if ( Controller.IsValid() && death.Victim == Controller.GameObject ) LeaveCorpse();
 	}
 
 	protected override void OnDestroy()
@@ -191,5 +238,32 @@ public sealed class GtaPlayerBody : Component
 		var go = Game.ActiveScene?.Directory.FindByGuid( player );
 		var body = go?.GetComponentInChildren<GtaPlayerBody>( true );
 		if ( body is not null && body.Controller.IsValid() && body.Controller.IsProxy ) body.Choose( ped );
+	}
+}
+
+/// <summary>
+/// Sandbox leaves a copy of its citizen behind when a player dies. On a GTA map the player is a ped, so the ped
+/// becomes the corpse instead: its own ragdoll, from the pose it died in, thrown the way Sandbox threw its copy.
+/// The citizen copy stays hidden and follows along, since the death camera watches it.
+/// </summary>
+public sealed class GtaCorpse : Component
+{
+	public GameObject Ped { get; set; }
+
+	protected override void OnUpdate()
+	{
+		if ( !Ped.IsValid() ) return;
+		var pelvis = Ped.GetComponent<SkinnedModelRenderer>()?.GetBoneObject( "pelvis" );
+		WorldPosition = (pelvis ?? Ped).WorldPosition;
+	}
+
+	protected override void OnPreRender()
+	{
+		foreach ( var r in GetComponentsInChildren<ModelRenderer>() ) r.SceneObject?.RenderingEnabled = false;
+	}
+
+	protected override void OnDestroy()
+	{
+		if ( Ped.IsValid() ) Ped.Destroy();
 	}
 }
