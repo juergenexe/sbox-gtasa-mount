@@ -81,7 +81,7 @@ public sealed class GxtFile
 /// <summary>data/info.zon: the named areas of San Andreas (Ganton, Idlewood, ...), as boxes with a text key.</summary>
 public static class ZoneFile
 {
-	public readonly record struct Zone( Vector3 Min, Vector3 Max, string TextKey )
+	public readonly record struct Zone( Vector3 Min, Vector3 Max, string TextKey, string Name = null )
 	{
 		public float Area => (Max.x - Min.x) * (Max.y - Min.y);
 	}
@@ -100,8 +100,51 @@ public static class ZoneFile
 			var p = line.Split( ',' ).Select( x => x.Trim() ).ToArray();
 			if ( p.Length < 10 ) continue;
 			float F( int i ) => float.TryParse( p[i], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var f ) ? f : 0;
-			zones.Add( new Zone( new Vector3( F( 2 ), F( 3 ), F( 4 ) ), new Vector3( F( 5 ), F( 6 ), F( 7 ) ), p[9] ) );
+			zones.Add( new Zone( new Vector3( F( 2 ), F( 3 ), F( 4 ) ), new Vector3( F( 5 ), F( 6 ), F( 7 ) ), p[9], p[0] ) );
 		}
 		return zones;
+	}
+}
+
+/// <summary>
+/// Who holds which streets when the game starts. The game sets this from its mission script, not a data file:
+/// data/script/main.scm sets each gang's strength in a zone with one opcode (076C: zone name, gang, strength).
+/// The first strength the script gives each gang in each zone is the starting one; a zone belongs to the strongest.
+/// Gangs are numbered as the game does: 0 Ballas, 1 Grove Street Families, 2 Los Santos Vagos, 7 Varrios Los Aztecas.
+/// </summary>
+public static class GangTurf
+{
+	public static Dictionary<string, int> FromScript( byte[] scm )
+	{
+		var first = new Dictionary<(string Zone, int Gang), int>();
+		for ( var i = 0; i + 16 < scm.Length; i++ )
+		{
+			// Opcode 0x076C, then the zone name as an 8-byte string (type 9).
+			if ( scm[i] != 0x6C || scm[i + 1] != 0x07 || scm[i + 2] != 0x09 ) continue;
+
+			var nameEnd = Array.IndexOf<byte>( scm, 0, i + 3, 8 );
+			var name = System.Text.Encoding.ASCII.GetString( scm, i + 3, (nameEnd < 0 ? i + 11 : nameEnd) - (i + 3) );
+			if ( name.Length < 2 || !name.All( c => char.IsAsciiLetterUpper( c ) || char.IsAsciiDigit( c ) || c == '_' ) ) continue;
+
+			var at = i + 11;
+			if ( Int( scm, ref at ) is not { } gang || Int( scm, ref at ) is not { } strength ) continue;
+			first.TryAdd( (name, gang), strength );
+		}
+
+		return first.Where( x => x.Value > 0 ).GroupBy( x => x.Key.Zone )
+			.ToDictionary( g => g.Key, g => g.OrderByDescending( x => x.Value ).First().Key.Gang );
+	}
+
+	/// <summary>An immediate integer argument (8, 16 or 32 bits), or null for anything else (a variable).</summary>
+	static int? Int( byte[] d, ref int at )
+	{
+		if ( at + 5 > d.Length ) return null;
+		switch ( d[at] )
+		{
+			case 4: at += 2; return (sbyte)d[at - 1];
+			case 5: at += 3; return BitConverter.ToInt16( d, at - 2 );
+			case 1: at += 5; return BitConverter.ToInt32( d, at - 4 );
+			default: return null;
+		}
 	}
 }

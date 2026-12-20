@@ -121,7 +121,10 @@ public sealed class GtaPopulation : Component
 		var node = PickNode( footpaths, player );
 		if ( node is null ) return;
 
+		// In a gang's turf, most of the people about are its members.
 		var model = Random.Shared.FromList( mount.Civilians );
+		if ( GtaGangs.At( node.Position ) is { } gang && Random.Shared.Float() < 0.6f && mount.PedsOfType( $"GANG{gang + 1}" ) is { Count: > 0 } members )
+			model = Random.Shared.FromList( members );
 		var side = Random.Shared.Float( -1, 1 ) * MathF.Max( node.Width, 1 ) * 0.5f;
 		var start = ToWorld( node.Position ) + new Vector3( side, side, 0 ) * GtaConvert.Scale * 0.7f;
 		if ( Ground( start ) is not { } ground ) return;

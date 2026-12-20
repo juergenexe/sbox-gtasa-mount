@@ -155,7 +155,7 @@ public sealed class GtaSaMount : BaseGameMount
 		// Mounting again starts over: lookups cached while nothing was indexed would otherwise stay "not found".
 		_content.Clear(); _models.Clear(); _modelsById.Clear(); _txdParents.Clear(); _ifpSources.Clear(); _moveNames.Clear();
 		_txds.Clear(); _textures.Clear(); _materials.Clear(); _ifps.Clear(); _rigs.Clear(); _moves.Clear();
-		_timeCycle = null; _fontWidths = null; _gxt = null; _zones = null; _paths = null; _trafficCars = null; _civilians = null;
+		_timeCycle = null; _fontWidths = null; _gxt = null; _zones = null; _paths = null; _trafficCars = null; _civilians = null; _turf = null;
 
 		IndexArchives();
 		IndexLooseFiles();
@@ -372,6 +372,29 @@ public sealed class GtaSaMount : BaseGameMount
 	internal List<string> PedsOfType( string pedType ) => _models.Values
 		.Where( d => d.Kind == "peds" && string.Equals( d.PedType, pedType, StringComparison.OrdinalIgnoreCase ) && _content.ContainsKey( $"{d.Model}.dff" ) )
 		.Select( d => d.Model.ToLowerInvariant() ).Distinct().OrderBy( m => m ).ToList();
+
+	List<(Vector3 Min, Vector3 Max, int Gang)> _turf;
+
+	/// <summary>Gang turf at the start of the game: each zone box and the gang that holds it (see <see cref="GangTurf"/>).</summary>
+	internal List<(Vector3 Min, Vector3 Max, int Gang)> Turf
+	{
+		get
+		{
+			if ( _turf is not null ) return _turf;
+			_turf = new();
+			if ( !_files.TryGetValue( "data/script/main.scm", out var scm ) || !_files.TryGetValue( "data/info.zon", out var zon ) ) return _turf;
+
+			try
+			{
+				var owners = GangTurf.FromScript( _fs.ReadAllBytes( scm ).ToArray() );
+				foreach ( var zone in ZoneFile.Parse( ReadText( zon ) ) )
+					if ( zone.Name is not null && owners.TryGetValue( zone.Name, out var gang ) )
+						_turf.Add( (zone.Min, zone.Max, gang) );
+			}
+			catch ( Exception e ) { Log.Warning( $"[gtasa] Gang turf: {e.Message}" ); }
+			return _turf;
+		}
+	}
 
 	internal ContentRef? FindContent( string fileName ) => _content.TryGetValue( fileName, out var source ) ? source : null;
 
