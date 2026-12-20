@@ -73,31 +73,40 @@ internal sealed class RiggedVehicleLoader( ContentRef source, IdeFile.ModelDef d
 			spinBone[i] = bones.Count;
 			bones.Add( ($"wheel_{corner}_spin", at, parent) );
 		}
-		var panelBones = new List<(int Bone, ModelGeometry Geometry)>();
+		// Each panel is a body group: intact, the game's damaged version, or gone (fallen off).
+		var panelBones = new List<(int Bone, ModelGeometry Geometry, string Group, int Choice)>();
 		foreach ( var (panel, (ok, damaged)) in panels )
 		{
 			var at = GtaConvert.Position( dff.Frames[ok.Frame].World.Pos );
+			var group = $"{GtaCarDamage.PanelPrefix}{panel}";
+			var choice = 0;
 			foreach ( var (suffix, atomic) in new[] { ("", ok), (GtaCarDamage.DamagedSuffix, damaged) } )
 			{
-				panelBones.Add( (bones.Count, ModelGeometry.FromAtomics( Host, dff, [atomic], def.Txd, def )) );
-				bones.Add( ($"{GtaCarDamage.PanelPrefix}{panel}{suffix}", at, "root") );
+				panelBones.Add( (bones.Count, ModelGeometry.FromAtomics( Host, dff, [atomic], def.Txd, def ), group, choice++) );
+				bones.Add( ($"{group}{suffix}", at, "root") );
 			}
 		}
 
 		foreach ( var (name, position, parent) in bones )
 			builder.AddBone( name, position, Rotation.Identity, parent );
 
-		foreach ( var (bone, geometry) in panelBones )
+		Material anyMaterial = null;
+		foreach ( var (bone, geometry, group, choice) in panelBones )
 			foreach ( var piece in geometry.Pieces )
-				AddMesh( builder, piece, piece.Positions.Select( GtaConvert.Position ).ToArray(), piece.Normals.Select( GtaConvert.Direction ).ToArray(), bone );
+			{
+				anyMaterial ??= piece.Material;
+				AddMesh( builder, piece, piece.Positions.Select( GtaConvert.Position ).ToArray(), piece.Normals.Select( GtaConvert.Direction ).ToArray(), bone, group, choice );
+			}
 
 		var bodyPoints = new List<Vector3>();
 		foreach ( var piece in body.Pieces )
 		{
+			anyMaterial ??= piece.Material;
 			var positions = piece.Positions.Select( GtaConvert.Position ).ToArray();
 			bodyPoints.AddRange( positions );
-			AddMesh( builder, piece, positions, piece.Normals.Select( GtaConvert.Direction ).ToArray(), 0 );
+			AddMesh( builder, piece, positions, piece.Normals.Select( GtaConvert.Direction ).ToArray(), 0, BodyGroup, 0 );
 		}
+
 
 		if ( wheel.Pieces.Count > 0 )
 		{
@@ -117,16 +126,36 @@ internal sealed class RiggedVehicleLoader( ContentRef source, IdeFile.ModelDef d
 				{
 					var positions = piece.Positions.Select( p => at + turn * ((GtaConvert.Position( p ) - centre) * scale) ).ToArray();
 					var normals = piece.Normals.Select( n => turn * GtaConvert.Direction( n ) ).ToArray();
-					AddMesh( builder, piece, positions, normals, spinBone[i] );
+					AddMesh( builder, piece, positions, normals, spinBone[i], WheelsGroup, 0 );
 				}
 			}
 		}
+
+		// The "nothing" choices, after every real one (a group's choices go in the order they're added): a panel
+		// knocked off, or the body and wheels hidden on a piece that fell off.
+		foreach ( var group in panelBones.Select( p => p.Group ).Distinct().Append( BodyGroup ).Append( WheelsGroup ) )
+			AddNothing( builder, anyMaterial, group, group == BodyGroup || group == WheelsGroup ? 1 : 2 );
 
 		GtaModelLoader.AddHulls( builder, bodyPoints );
 		return builder.Create();
 	}
 
-	static void AddMesh( ModelBuilder builder, ModelGeometry.Piece piece, Vector3[] positions, Vector3[] normals, int bone )
+	internal const string BodyGroup = "body", WheelsGroup = "wheels";
+
+	/// <summary>An empty choice for a body group: one triangle with no area.</summary>
+	static void AddNothing( ModelBuilder builder, Material material, string group, int choice )
+	{
+		if ( material is null ) return;
+		var verts = new GtaSkinnedVertex[3];
+		for ( var i = 0; i < 3; i++ ) verts[i] = new GtaSkinnedVertex { Normal = Vector3.Up, Tangent = ModelGeometry.TangentFor( Vector3.Up ), BlendWeights = new Color32( 255, 0, 0, 0 ) };
+		var mesh = new Mesh( material );
+		mesh.CreateVertexBuffer( 3, verts );
+		mesh.CreateIndexBuffer( 3, new List<int> { 0, 1, 2 } );
+		mesh.Bounds = new BBox( -1, 1 );
+		builder.AddMesh( mesh, group, choice );
+	}
+
+	static void AddMesh( ModelBuilder builder, ModelGeometry.Piece piece, Vector3[] positions, Vector3[] normals, int bone, string group, int choice )
 	{
 		var verts = new GtaSkinnedVertex[positions.Length];
 		var index = new Color32( (byte)bone, 0, 0, 0 );
@@ -149,6 +178,6 @@ internal sealed class RiggedVehicleLoader( ContentRef source, IdeFile.ModelDef d
 		mesh.CreateVertexBuffer( verts.Length, verts );
 		mesh.CreateIndexBuffer( piece.Indices.Count, piece.Indices );
 		mesh.Bounds = BBox.FromPoints( positions );
-		builder.AddMesh( mesh );
+		builder.AddMesh( mesh, group, choice );
 	}
 }

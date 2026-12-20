@@ -17,6 +17,15 @@ public sealed class GtaCarDamage : Component, Component.IDamageable, Component.I
 	[Sync( SyncFlags.FromHost )] public long DamagedPanels { get; private set; }
 	[Sync( SyncFlags.FromHost )] public bool Wrecked { get; private set; }
 
+	/// <summary>Panels knocked clean off (doors, bonnet, boot, bumpers), by index.</summary>
+	[Sync( SyncFlags.FromHost )] public long LostPanels { get; private set; }
+
+	long shownLost = -1;
+
+	/// <summary>The parts the game lets fall off; wings and the windscreen stay on, dented or cracked.</summary>
+	static bool Detachable( string panel ) =>
+		panel.Contains( "door" ) || panel.Contains( "bonnet" ) || panel.Contains( "boot" ) || panel.Contains( "bump" );
+
 	SkinnedModelRenderer renderer;
 	readonly List<string> panels = new();
 	long shownPanels = -1;
@@ -72,18 +81,23 @@ public sealed class GtaCarDamage : Component, Component.IDamageable, Component.I
 		Health = MathF.Max( 0, Health - amount );
 		sinceHit = 0;
 
-		if ( Random.Shared.Float() <= panelChance && Nearest( at ) is { } panel )
+		if ( Random.Shared.Float() > panelChance ) return;
+
+		// A hit on a panel that's already smashed can knock it off; otherwise the nearest whole one gets smashed.
+		if ( Nearest( at, damaged: true ) is { } loose && Detachable( panels[loose] ) && Random.Shared.Float() < 0.5f )
+			LostPanels |= 1L << loose;
+		else if ( Nearest( at ) is { } panel )
 			DamagedPanels |= 1L << panel;
 	}
 
-	/// <summary>The intact panel closest to a point on the car, by index.</summary>
-	int? Nearest( Vector3 point )
+	/// <summary>The intact (or, with <paramref name="damaged"/>, the smashed) panel closest to a point on the car, by index.</summary>
+	int? Nearest( Vector3 point, bool damaged = false )
 	{
 		int? best = null;
 		var bestDistance = float.MaxValue;
 		for ( var i = 0; i < panels.Count && i < 63; i++ )
 		{
-			if ( (DamagedPanels & (1L << i)) != 0 ) continue;
+			if ( ((DamagedPanels & (1L << i)) != 0) != damaged || (LostPanels & (1L << i)) != 0 ) continue;
 			if ( renderer.GetBoneObject( panels[i] ) is not { } bone ) continue;
 			var d = bone.WorldPosition.Distance( point );
 			if ( d < bestDistance ) { bestDistance = d; best = i; }
@@ -104,6 +118,10 @@ public sealed class GtaCarDamage : Component, Component.IDamageable, Component.I
 	{
 		Wrecked = true;
 		DamagedPanels = (1L << Math.Min( panels.Count, 63 )) - 1;
+
+		// The blast takes some of it apart.
+		for ( var i = 0; i < panels.Count && i < 63; i++ )
+			if ( Detachable( panels[i] ) && Random.Shared.Float() < 0.5f ) LostPanels |= 1L << i;
 
 		var centre = renderer?.Bounds.Center ?? WorldPosition;
 		var blast = GameObject.Clone( "/prefabs/engine/explosion_med.prefab", new Transform( centre ) );
@@ -166,30 +184,24 @@ public sealed class GtaCarDamage : Component, Component.IDamageable, Component.I
 	{
 		if ( !renderer.IsValid() ) return;
 
-		if ( DamagedPanels != shownPanels )
+		if ( DamagedPanels != shownPanels || LostPanels != shownLost )
 		{
 			for ( var i = 0; i < panels.Count; i++ )
 			{
 				var damaged = i < 63 && (DamagedPanels & (1L << i)) != 0;
-				Show( panels[i], !damaged );
-				Show( panels[i] + DamagedSuffix, damaged );
+				var lost = i < 63 && (LostPanels & (1L << i)) != 0;
+				var newlyLost = lost && (shownLost & (1L << i)) == 0;
+				if ( newlyLost && shownLost != -1 ) DropPanel( panels[i] );
+				renderer.SetBodyGroup( panels[i], lost ? 2 : damaged ? 1 : 0 );
 			}
 			shownPanels = DamagedPanels;
+			shownLost = LostPanels;
 		}
 
 		if ( Wrecked && !shownWreck )
 		{
 			shownWreck = true;
-			// The shader tints per material, so the wreck gets charred copies of its own materials.
-			var materials = renderer.Materials;
-			for ( var i = 0; i < materials.Count; i++ )
-			{
-				if ( materials.GetOriginal( i ) is not { } material ) continue;
-				var burnt = material.CreateCopy();
-				burnt.Set( "g_vGtaTint", new Vector4( 0.055f, 0.05f, 0.045f, 1 ) );
-				burnt.Set( "g_flGtaRoughness", 1f );
-				materials.SetOverride( i, burnt );
-			}
+			Char( renderer );
 		}
 
 		var engine = EnginePosition();
@@ -197,11 +209,58 @@ public sealed class GtaCarDamage : Component, Component.IDamageable, Component.I
 		fire = Effect( fire, Health < FireBelow && !Wrecked || Wrecked && sinceHit < 12, "particles/fire.prefab", engine, 0.6f );
 	}
 
-	void Show( string bone, bool visible )
+	/// <summary>The shader tints per material, so a wreck gets charred copies of its own materials.</summary>
+	static void Char( SkinnedModelRenderer renderer )
 	{
-		if ( renderer.GetBoneObject( bone ) is not { } go ) return;
-		go.Flags |= GameObjectFlags.ProceduralBone;
-		go.LocalScale = visible ? Vector3.One : Vector3.One * 0.001f;
+		var materials = renderer.Materials;
+		for ( var i = 0; i < materials.Count; i++ )
+		{
+			if ( materials.GetOriginal( i ) is not { } material ) continue;
+			var burnt = material.CreateCopy();
+			burnt.Set( "g_vGtaTint", new Vector4( 0.055f, 0.05f, 0.045f, 1 ) );
+			burnt.Set( "g_flGtaRoughness", 1f );
+			materials.SetOverride( i, burnt );
+		}
+	}
+
+	/// <summary>
+	/// A panel falling off as its own piece: a copy of the car showing only that part (the game's damaged version),
+	/// with a rough box for physics, thrown with the car's speed and a knock outward. Local to each client.
+	/// </summary>
+	void DropPanel( string panel )
+	{
+		if ( renderer.GetBoneObject( panel ) is not { } source || renderer.Model is not { } model ) return;
+		var place = source.WorldTransform.WithScale( 1 );
+
+		var go = new GameObject( true, "car part" ) { WorldTransform = WorldTransform.WithScale( 1 ), NetworkMode = NetworkMode.Never };
+		go.Tags.Add( "debris" );
+		var part = go.AddComponent<SkinnedModelRenderer>();
+		part.CopyFrom( renderer );
+		part.UseAnimGraph = false;
+		part.CreateBoneObjects = false;
+
+		// Just this panel, smashed: no body, no wheels, no other panels.
+		part.SetBodyGroup( RiggedVehicleLoader.BodyGroup, 1 );
+		part.SetBodyGroup( RiggedVehicleLoader.WheelsGroup, 1 );
+		foreach ( var other in panels ) part.SetBodyGroup( other, other == panel ? 1 : 2 );
+		if ( Wrecked ) Char( part );
+
+		// A box roughly the shape of the part, from its hinge: doors hang back from theirs, the bonnet forward.
+		var local = WorldTransform.PointToLocal( place.Position );
+		var (offset, size) = panel.Contains( "door" ) ? (new Vector3( -20, 0, -8 ), new Vector3( 42, 5, 34 ))
+			: panel.Contains( "bonnet" ) ? (new Vector3( 22, 0, 0 ), new Vector3( 44, 52, 5 ))
+			: panel.Contains( "boot" ) ? (new Vector3( -16, 0, 0 ), new Vector3( 34, 52, 5 ))
+			: (Vector3.Zero, new Vector3( 10, 64, 14 ));
+		var box = go.AddComponent<BoxCollider>();
+		box.Center = local + offset;
+		box.Scale = size;
+
+		var body = go.AddComponent<Rigidbody>();
+		var out_ = (place.Position - WorldPosition).WithZ( 0 ).Normal;
+		body.Velocity = (GetComponent<Rigidbody>()?.Velocity ?? Vector3.Zero) + out_ * Random.Shared.Float( 80, 200 ) + Vector3.Up * Random.Shared.Float( 60, 220 );
+		body.AngularVelocity = Vector3.Random * 4;
+
+		_ = RemoveLater( go, 45 );
 	}
 
 	/// <summary>Where the engine is: under the bonnet if the car has one, else the front of the car.</summary>
@@ -243,3 +302,4 @@ public sealed class GtaCarDamage : Component, Component.IDamageable, Component.I
 		if ( fire.IsValid() ) fire.Destroy();
 	}
 }
+
