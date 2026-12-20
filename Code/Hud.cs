@@ -98,7 +98,8 @@ public sealed class GtaHud : Component
 		_player = null;
 		_inventory = null;
 
-		foreach ( var c in Scene.GetAllComponents<Component>() )
+		// Only the players' own objects: walking every component in a map this size each time is far too slow.
+		foreach ( var c in Scene.GetAllComponents<PlayerController>().SelectMany( p => p.GameObject.Components.GetAll() ) )
 		{
 			if ( c.GetType().Name != "Player" || c.IsProxy ) continue;
 			var type = TypeLibrary.GetType( c.GetType() );
@@ -314,9 +315,10 @@ public sealed class GtaHud : Component
 
 		// Blips from other code, then other players.
 		foreach ( var blip in Blips ) DrawBlip( hud, a, center, radius, playerPos, heading, range, blip.Position, blip.Icon, blip.Color, s );
-		foreach ( var other in Scene.GetAllComponents<Component>() )
+		foreach ( var otherController in Scene.GetAllComponents<PlayerController>() )
 		{
-			if ( other == _player || other.GetType().Name != "Player" ) continue;
+			var other = otherController.GameObject;
+			if ( other == _player.GameObject ) continue;
 			DrawBlip( hud, a, center, radius, playerPos, heading, range, other.WorldPosition, null, new Color32( 255, 140, 200 ), s );
 		}
 
@@ -389,6 +391,10 @@ public sealed class GtaHud : Component
 		var sin = MathF.Sin( heading );
 		var cos = MathF.Cos( heading );
 
+		// Only the turf the radar can reach this time.
+		var reach = range * 1.5f; // range is in GTA units (metres), like the turf
+		var areas = RadarAreas.Where( a => a.Max.x > gx - reach && a.Min.x < gx + reach && a.Max.y > gy - reach && a.Min.y < gy + reach ).ToArray();
+
 		for ( var py = 0; py < n; py++ )
 		{
 			var v = (py + 0.5f) / n * 2 - 1;
@@ -412,7 +418,7 @@ public sealed class GtaHud : Component
 
 				var mgx = mx * metresPerPixel - 3000;
 				var mgy = 3000 - my * metresPerPixel;
-				foreach ( var area in RadarAreas )
+				foreach ( var area in areas )
 				{
 					if ( mgx < area.Min.x || mgx > area.Max.x || mgy < area.Min.y || mgy > area.Max.y ) continue;
 					var t = area.Color.a;

@@ -22,7 +22,9 @@ internal sealed class MapSceneLoader( string region ) : SceneLoader<GtaSaMount>
 
 	/// <summary>
 	/// The models the scene was built with. The built scene refers to them by name only, so something has to
-	/// hold on to them until it's gone, or they can be collected and the map comes up as error models.
+	/// hold on to them, or they can be collected and parts of the map go missing. The engine keeps the built
+	/// scene and loads it again without rebuilding it, so they're kept for as long as the mount is loaded: letting
+	/// go of them when the scene unloaded left holes (buildings, the water, whole chunks) on the next load.
 	/// </summary>
 	readonly List<Model> _models = new();
 
@@ -33,7 +35,24 @@ internal sealed class MapSceneLoader( string region ) : SceneLoader<GtaSaMount>
 		new MapBuilder( Host, Path, region, _models ).Build( map.Spawn );
 	}
 
-	protected override void OnSceneUnloaded() => _models.Clear();
+	/// <summary>
+	/// The built scene names its chunk and water models as files under the scene's own path. Loaded a second time
+	/// (the engine keeps the built scene), it looks them up by those names, so answer with the models it was built
+	/// with; otherwise every chunk comes up missing.
+	/// </summary>
+	protected override ResourceLoader ResolveChild( string name, out ResourceType type )
+	{
+		var model = _models.FirstOrDefault( m => m.IsValid() && (m.Name == name || m.Name.EndsWith( "/" + name, StringComparison.OrdinalIgnoreCase )) );
+		if ( model is null ) return base.ResolveChild( name, out type );
+
+		type = ResourceType.Model;
+		return new BuiltModel( model );
+	}
+
+	sealed class BuiltModel( Model model ) : ResourceLoader<GtaSaMount>
+	{
+		protected override object Load() => model;
+	}
 }
 
 internal sealed class MapBuilder( GtaSaMount host, string resourcePath, string region, List<Model> keep )

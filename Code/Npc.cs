@@ -100,7 +100,7 @@ public sealed class GtaPed : BaseNpc
 	}
 
 	bool SomeoneNearby() =>
-		Scene.GetAllObjects( true ).Any( o => o.Tags.Has( "player" ) && o.WorldPosition.Distance( WorldPosition ) < ChatterRange );
+		Scene.GetAllComponents<PlayerController>().Any( p => p.WorldPosition.Distance( WorldPosition ) < ChatterRange );
 
 	void Say( List<string> lines )
 	{
@@ -145,11 +145,16 @@ public sealed class GtaPed : BaseNpc
 		if ( Senses?.Disturbance is { } heard ) Scare( heard.Source, 0.8f );
 		if ( PlayerAimingAtMe() is { } aimer ) Scare( aimer, 0.6f );
 
+		// Walking the game's footpaths: the walker does the moving (and the running away), along the paths.
+		// Sandbox's own wander and flee would take the ped across roads and fields on the navmesh instead.
+		var walker = GetComponent<GtaWalker>();
+
 		if ( Fear > 0 && scaredOf.IsValid() )
 		{
 			if ( !fleeing ) Say( hurt ? PainSounds : SpeechSounds );
 			hurt = false;
 			fleeing = true;
+			if ( walker.IsValid() ) return GetSchedule<IdleSchedule>();
 
 			var flee = GetSchedule<FleeSchedule>();
 			flee.Source = scaredOf;
@@ -178,7 +183,7 @@ public sealed class GtaPed : BaseNpc
 			return look;
 		}
 
-		return GetSchedule<WanderSchedule>();
+		return walker.IsValid() ? GetSchedule<IdleSchedule>() : GetSchedule<WanderSchedule>();
 	}
 
 	/// <summary>A gunshot, a gun pointed at them or a shove only changes what the ped does if it stops what it's doing.</summary>

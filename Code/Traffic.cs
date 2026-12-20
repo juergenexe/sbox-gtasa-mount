@@ -38,8 +38,24 @@ public sealed class GtaPopulation : Component
 		footpaths = new NodeGrid( paths.Footpaths.Where( n => n.Links.Count > 0 ) );
 	}
 
+	TimeUntil nextNavCheck;
+
+	/// <summary>
+	/// The navmesh's jump and drop links: over a city this size that's tens of thousands of objects, and they
+	/// halve the frame rate. Nothing here needs them (people walk the game's own footpaths).
+	/// </summary>
+	void NoNavLinks()
+	{
+		if ( !nextNavCheck ) return;
+		nextNavCheck = 5;
+		if ( Scene.NavMesh is { } nav && nav.GenerateLinks ) nav.GenerateLinks = false;
+		foreach ( var link in Scene.GetAllComponents<NavMeshLink>().Select( l => l.GameObject.Parent ).Where( p => p?.Name == "Generated NavMesh Links" ).Distinct().ToList() )
+			link.DestroyImmediate(); // a plain Destroy is ignored for these generated objects
+	}
+
 	protected override void OnUpdate()
 	{
+		NoNavLinks();
 		if ( roads is null || !nextTick ) return;
 		if ( Networking.IsActive && !Networking.IsHost ) return;
 		nextTick = 0.4f;
