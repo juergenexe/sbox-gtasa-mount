@@ -317,7 +317,7 @@ internal sealed class PedPrefabLoader( string model, string title, bool female )
 	/// How far below the origin the feet are. The mesh is stored lying down and the skeleton stands it up, so measure
 	/// along the body (pelvis to head), not along the model's z.
 	/// </summary>
-	static float FootLift( Model mdl )
+	internal static float FootLift( Model mdl )
 	{
 		var up = Vector3.Up;
 		if ( mdl.Bones.HasBone( "head" ) && mdl.Bones.HasBone( "pelvis" ) )

@@ -225,14 +225,10 @@ public sealed class GtaRadio : Component
 
 		if ( !listening ) return;
 
-		if ( Input.Pressed( "reload" ) )
-		{
-			var count = Library?.Stations.Count ?? 0;
-			Station = Station + 1 >= count ? Off : Station + 1;
-			StopAll();
-			Static();
-			Retune( 0.6f );
-		}
+		// R or the mouse wheel tunes through the stations and "off", like the game on PC.
+		if ( Input.Pressed( "reload" ) ) Step( 1 );
+		else if ( Input.MouseWheel.y > 0 ) Step( 1 );
+		else if ( Input.MouseWheel.y < 0 ) Step( -1 );
 
 		if ( retunePending && retuneAt )
 		{
@@ -411,6 +407,18 @@ public sealed class GtaRadio : Component
 			try { FileSystem.Data.DeleteFile( file ); } catch { }
 			file = null;
 		}
+	}
+
+	void Step( int direction )
+	{
+		var count = Library?.Stations.Count ?? 0;
+		if ( count == 0 ) return;
+		var dial = Station < 0 || Station >= count ? count : Station; // "off" sits after the last station
+		dial = ((dial + direction) % (count + 1) + count + 1) % (count + 1);
+		Station = dial == count ? Off : dial;
+		StopAll();
+		Static();
+		Retune( 0.6f );
 	}
 
 	/// <summary>A burst of static while the dial turns.</summary>

@@ -152,6 +152,11 @@ public sealed class GtaSaMount : BaseGameMount
 
 	protected override Task Mount( MountContext context )
 	{
+		// Mounting again starts over: lookups cached while nothing was indexed would otherwise stay "not found".
+		_content.Clear(); _models.Clear(); _modelsById.Clear(); _txdParents.Clear(); _ifpSources.Clear(); _moveNames.Clear();
+		_txds.Clear(); _textures.Clear(); _materials.Clear(); _ifps.Clear(); _rigs.Clear(); _moves.Clear();
+		_timeCycle = null; _fontWidths = null; _gxt = null; _zones = null;
+
 		IndexArchives();
 		IndexLooseFiles();
 		ReadItemDefinitions();
@@ -317,7 +322,24 @@ public sealed class GtaSaMount : BaseGameMount
 		}
 
 		RegisterWeapons( add );
+		RegisterPlayer( add );
 	}
+
+	/// <summary>The player's model name: peds/cj.vmdl, with its skeleton, animations and prefab like any ped.</summary>
+	public const string PlayerModel = "cj";
+
+	/// <summary>The player's own walk cycles from ped.ifp; the game picks these in code rather than from animgrp.dat.</summary>
+	static readonly PedMoves PlayerMoves = new( ("ped", "IDLE_stance"), ("ped", "WALK_player"), ("ped", "run_player"), ("ped", "sprint_civi"), 0, 0, 0 );
+
+	void RegisterPlayer( Action<ResourceType, string, ResourceLoader> add )
+	{
+		if ( !_content.ContainsKey( $"{PlayerModelLoader.SkeletonModel}.dff" ) || !_models.TryGetValue( "null", out var player ) ) return;
+
+		add( ResourceType.Model, $"peds/{PlayerModel}", new PlayerModelLoader( PlayerModelLoader.StartingClothes ) );
+		RegisterPed( add, PlayerModel, player with { Model = PlayerModel } );
+	}
+
+	internal ContentRef? FindContent( string fileName ) => _content.TryGetValue( fileName, out var source ) ? source : null;
 
 	/// <summary>Body and wheel as their own models, and a drivable prefab for road cars.</summary>
 	void RegisterVehicle( Action<ResourceType, string, ResourceLoader> add, string model, IdeFile.ModelDef def, ContentRef source )
@@ -362,12 +384,12 @@ public sealed class GtaSaMount : BaseGameMount
 
 	void RegisterPed( Action<ResourceType, string, ResourceLoader> add, string model, IdeFile.ModelDef def )
 	{
-		var moves = MoveNames( def );
+		var moves = model == PlayerModel ? PlayerMoves : MoveNames( def );
 		_moveNames[model] = moves;
 
 		add( ResourceType.AnimationSkeleton, SkeletonPath( model ), new PedSkeletonLoader( model ) );
 
-		foreach ( var (ifp, anim) in new[] { moves.Idle, moves.Walk, moves.Run, moves.Sprint, ("ped", PedGraphLoader.DeathAnim), ("ped", PedGraphLoader.SitAnim) } )
+		foreach ( var (ifp, anim) in new[] { moves.Idle, moves.Walk, moves.Run, moves.Sprint, ("ped", PedGraphLoader.DeathAnim), ("ped", PedGraphLoader.SitAnim), ("ped", PedGraphLoader.FallAnim) } )
 		{
 			var loop = anim != PedGraphLoader.DeathAnim;
 			add( ResourceType.AnimationClip, ClipPath( model, ifp, anim ), new PedClipLoader( model, ifp, anim, loop ) );
@@ -459,7 +481,8 @@ public sealed class GtaSaMount : BaseGameMount
 
 	internal PedRig GetRig( string model ) => _rigs.GetOrAdd( model, m => new Lazy<PedRig>( () =>
 	{
-		if ( !_content.TryGetValue( $"{m}.dff", out var source ) ) return null;
+		var file = m.Equals( PlayerModel, StringComparison.OrdinalIgnoreCase ) ? PlayerModelLoader.SkeletonModel : m;
+		if ( !_content.TryGetValue( $"{file}.dff", out var source ) ) return null;
 		try { return PedRig.From( DffFile.Parse( Read( source ) ) ); }
 		catch ( Exception e )
 		{

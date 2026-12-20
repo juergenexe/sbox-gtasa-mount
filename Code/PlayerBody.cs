@@ -1,0 +1,175 @@
+using Sandbox.Animation;
+
+namespace GtaSa;
+
+/// <summary>
+/// On San Andreas maps every player looks like a San Andreas ped: CJ by default, or any ped picked with
+/// <c>gtasa_skin</c>. Sandbox's citizen keeps running underneath (weapons, hitboxes and its animator still use it)
+/// but isn't drawn; the ped follows it and plays the game's own walk, run, sprint, fall and car animations.
+/// </summary>
+public sealed class GtaPlayers : Component
+{
+	TimeUntil nextScan;
+
+	protected override void OnUpdate()
+	{
+		if ( !nextScan ) return;
+		nextScan = 1;
+
+		foreach ( var controller in Scene.GetAllComponents<PlayerController>() )
+		{
+			if ( controller.GetComponentInChildren<GtaPlayerBody>( true ) is not null ) continue;
+
+			var go = new GameObject( controller.GameObject, true, "gta body" ) { NetworkMode = NetworkMode.Never };
+			go.AddComponent<GtaPlayerBody>().Controller = controller;
+		}
+	}
+
+	protected override void OnDisabled()
+	{
+		foreach ( var body in Scene.GetAllComponents<GtaPlayerBody>().ToList() )
+			body.GameObject.Destroy();
+	}
+}
+
+public sealed class GtaPlayerBody : Component
+{
+	/// <summary>The ped you play as on San Andreas maps (any ped's model name; cj for CJ). Others see it too.</summary>
+	[ConVar( "gtasa_skin", Saved = true, Help = "Play as any San Andreas ped on its maps, e.g. gtasa_skin fam1. gtasa_skin cj for CJ." )]
+	public static string LocalSkin { get; set; } = GtaSaMount.PlayerModel;
+
+	/// <summary>How far behind the player the third person camera sits (inches), roughly the game's on-foot camera.</summary>
+	const float CameraDistance = 150;
+
+	[Property] public PlayerController Controller { get; set; }
+
+	public string Skin { get; private set; }
+
+	SkinnedModelRenderer body;
+	Vector3 lastPosition;
+	Vector3 velocity;
+	TimeUntil nextShare;
+	Vector3? originalCameraOffset;
+	Component player;
+	TypeDescription playerType;
+
+	protected override void OnStart()
+	{
+		body = AddComponent<SkinnedModelRenderer>();
+		body.UseAnimGraph = true;
+		lastPosition = WorldPosition;
+		Choose( Controller.IsValid() && !Controller.IsProxy ? LocalSkin : GtaSaMount.PlayerModel );
+
+		// Sandbox's Player component (not referenced from the mount): tells us when the player is driving.
+		foreach ( var c in Controller?.GetComponents<Component>() ?? [] )
+		{
+			var type = TypeLibrary.GetType( c.GetType() );
+			if ( type?.GetProperty( "IsDriving" ) is null ) continue;
+			player = c;
+			playerType = type;
+			break;
+		}
+	}
+
+	/// <summary>Switch to another ped's model and animations. Unknown names are ignored.</summary>
+	public void Choose( string ped )
+	{
+		ped = string.IsNullOrWhiteSpace( ped ) ? GtaSaMount.PlayerModel : ped.Trim().ToLowerInvariant();
+		if ( ped == Skin || !body.IsValid() ) return;
+
+		var model = Model.Load( GtaSaMount.ResourcePath( $"peds/{ped}", ".vmdl" ) );
+		if ( model is null || model.IsError || !model.Bones.HasBone( "pelvis" ) )
+		{
+			if ( Controller.IsValid() && !Controller.IsProxy ) Log.Warning( $"[gtasa] No ped called \"{ped}\"" );
+			return;
+		}
+
+		Skin = ped;
+		body.Model = model;
+		body.LocalPosition = Vector3.Up * PedPrefabLoader.FootLift( model );
+		body.Animation.Graph = Graph.Load( GtaSaMount.ResourcePath( GtaSaMount.GraphPath( ped ), ".ag" ) );
+	}
+
+	protected override void OnUpdate()
+	{
+		if ( !Controller.IsValid() || !body.IsValid() ) return;
+
+		var local = !Controller.IsProxy;
+		if ( local )
+		{
+			if ( !string.Equals( Skin, LocalSkin, StringComparison.OrdinalIgnoreCase ) )
+			{
+				Choose( LocalSkin );
+				nextShare = 0;
+			}
+
+			// Tell everyone (and anyone who joined since) which ped we are.
+			if ( nextShare && Skin != GtaSaMount.PlayerModel )
+			{
+				nextShare = 5;
+				ShareSkin( Controller.GameObject.Id, Skin );
+			}
+
+			UseGtaCamera();
+		}
+
+		// Measured from movement, so it works the same for everyone else's player as for our own.
+		var delta = Time.Delta > 0 ? (WorldPosition - lastPosition) / Time.Delta : Vector3.Zero;
+		lastPosition = WorldPosition;
+		if ( delta.Length > 2000 ) delta = Vector3.Zero; // teleported
+		velocity = velocity.LerpTo( delta, MathF.Min( 1, Time.Delta * 10 ) );
+
+		var driving = playerType?.GetProperty( "IsDriving" )?.GetValue( player ) is true;
+		var falling = !driving && !Controller.IsOnGround && velocity.z < -120;
+
+		var yaw = Controller.Renderer.IsValid() ? Controller.Renderer.WorldRotation.Yaw() : Controller.EyeAngles.yaw;
+		body.WorldRotation = Rotation.FromYaw( yaw );
+
+		if ( body.Animation.IsValid )
+		{
+			body.Animation.Parameters.Set( PedGraphLoader.Speed, driving ? 0 : velocity.WithZ( 0 ).Length );
+			body.Animation.Parameters.Set( PedGraphLoader.Seated, driving );
+			body.Animation.Parameters.Set( PedGraphLoader.Falling, falling );
+		}
+
+		// Our own body only shows in third person; in first person it still casts its shadow.
+		body.RenderType = local && !Controller.ThirdPerson ? ModelRenderer.ShadowRenderType.ShadowsOnly : ModelRenderer.ShadowRenderType.On;
+	}
+
+	protected override void OnPreRender()
+	{
+		foreach ( var r in Citizen() ) r.SceneObject?.RenderingEnabled = false;
+	}
+
+	protected override void OnDestroy()
+	{
+		foreach ( var r in Citizen() ) r.SceneObject?.RenderingEnabled = true;
+		if ( originalCameraOffset is { } offset && Controller.IsValid() ) Controller.CameraOffset = offset;
+	}
+
+	/// <summary>Sandbox's citizen and the clothes bone-merged onto it, but not what it's holding.</summary>
+	IEnumerable<ModelRenderer> Citizen()
+	{
+		var citizen = Controller.IsValid() ? Controller.Renderer : null;
+		if ( !citizen.IsValid() ) yield break;
+
+		yield return citizen;
+		foreach ( var r in citizen.GameObject.GetComponentsInChildren<SkinnedModelRenderer>() )
+			if ( r != citizen && r.BoneMergeTarget == citizen ) yield return r;
+	}
+
+	/// <summary>The third person camera pulled back to about where the game keeps it on foot.</summary>
+	void UseGtaCamera()
+	{
+		originalCameraOffset ??= Controller.CameraOffset;
+		Controller.CameraOffset = originalCameraOffset.Value.WithX( MathF.Max( originalCameraOffset.Value.x, CameraDistance ) );
+	}
+
+	[Rpc.Broadcast]
+	static void ShareSkin( Guid player, string ped )
+	{
+		var go = Game.ActiveScene?.Directory.FindByGuid( player );
+		var body = go?.GetComponentInChildren<GtaPlayerBody>( true );
+		if ( body is not null && body.Controller.IsValid() && body.Controller.IsProxy ) body.Choose( ped );
+	}
+}

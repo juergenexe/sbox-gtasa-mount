@@ -328,6 +328,7 @@ internal sealed class MapBuilder( GtaSaMount host, string resourcePath, string r
 		fog.MaximumOpacity = 0.85f;
 
 		new GameObject( root, true, "hud" ).AddComponent<GtaHud>();
+		new GameObject( root, true, "players" ).AddComponent<GtaPlayers>();
 
 		var clock = new GameObject( root, true, "time" ) { NetworkMode = NetworkMode.Object };
 		var cycle = clock.AddComponent<GtaTimeCycle>();

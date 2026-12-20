@@ -32,7 +32,31 @@ internal sealed class GtaModelLoader( ContentRef source, string txd, IdeFile.Mod
 		var allIndices = new List<int>();
 		var rig = geometry.Rig;
 
-		foreach ( var piece in geometry.Pieces )
+		AddMeshes( builder, geometry.Pieces, rig, allPoints, allIndices );
+		if ( rig is not null ) AddBones( builder, rig );
+
+		var size = BBox.FromPoints( allPoints ).Size;
+		if ( part is VehiclePart.Wheel or VehiclePart.Flash )
+		{
+			// Wheels and muzzle flashes are drawn only: the car finds the ground with traces.
+		}
+		else if ( rig is not null )
+		{
+			// Peds: a ragdoll and hitboxes on the skeleton. The NPC prefab has its own capsule for walking around.
+			PedPhysics.Add( builder, rig );
+		}
+		else if ( MathF.Max( size.x, size.y ) <= MaxHullSize && def?.Kind != "cutscene" )
+			AddHulls( builder, allPoints );
+		else
+			builder.AddCollisionMesh( allPoints, allIndices );
+
+		return builder.Create();
+	}
+
+	/// <summary>One mesh per piece, skinned when there's a rig; every point and index is also collected.</summary>
+	internal static void AddMeshes( ModelBuilder builder, IEnumerable<ModelGeometry.Piece> pieces, PedRig rig, List<Vector3> allPoints, List<int> allIndices )
+	{
+		foreach ( var piece in pieces )
 		{
 			var pointBase = allPoints.Count;
 			var positions = piece.Positions.Select( GtaConvert.Position ).ToArray();
@@ -82,32 +106,16 @@ internal sealed class GtaModelLoader( ContentRef source, string txd, IdeFile.Mod
 			builder.AddMesh( mesh );
 		}
 
-		if ( rig is not null )
-		{
-			// Runtime skinning takes model-space bind transforms.
-			foreach ( var bone in rig.Bones )
-			{
-				var t = GtaConvert.Transform( bone.WorldPosition, bone.WorldRotation );
-				builder.AddBone( bone.Name, t.Position, t.Rotation, bone.Parent < 0 ? null : rig.Bones[bone.Parent].Name );
-			}
-		}
+	}
 
-		var size = BBox.FromPoints( allPoints ).Size;
-		if ( part is VehiclePart.Wheel or VehiclePart.Flash )
+	/// <summary>Runtime skinning takes model-space bind transforms.</summary>
+	internal static void AddBones( ModelBuilder builder, PedRig rig )
+	{
+		foreach ( var bone in rig.Bones )
 		{
-			// Wheels and muzzle flashes are drawn only: the car finds the ground with traces.
+			var t = GtaConvert.Transform( bone.WorldPosition, bone.WorldRotation );
+			builder.AddBone( bone.Name, t.Position, t.Rotation, bone.Parent < 0 ? null : rig.Bones[bone.Parent].Name );
 		}
-		else if ( rig is not null )
-		{
-			// Peds: a ragdoll and hitboxes on the skeleton. The NPC prefab has its own capsule for walking around.
-			PedPhysics.Add( builder, rig );
-		}
-		else if ( MathF.Max( size.x, size.y ) <= MaxHullSize && def?.Kind != "cutscene" )
-			AddHulls( builder, allPoints );
-		else
-			builder.AddCollisionMesh( allPoints, allIndices );
-
-		return builder.Create();
 	}
 
 	/// <summary>

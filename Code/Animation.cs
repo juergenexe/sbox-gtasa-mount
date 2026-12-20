@@ -219,6 +219,8 @@ internal sealed class PedGraphLoader( string model ) : ResourceLoader<GtaSaMount
 	public const string Speed = "speed";
 	public const string Dying = "dying";
 	public const string Seated = "seated";
+	public const string Falling = "falling";
+	public const string FallAnim = "FALL_fall";
 	public const string SitAnim = "CAR_sit";
 	public const string DeathAnim = "KO_shot_front";
 	public const float DeathSeconds = 1.6f;
@@ -238,6 +240,7 @@ internal sealed class PedGraphLoader( string model ) : ResourceLoader<GtaSaMount
 		var speed = builder.FloatParameter( Speed );
 		var dying = builder.BoolParameter( Dying );
 		var seated = builder.BoolParameter( Seated );
+		var falling = builder.BoolParameter( Falling );
 
 		var locomotion = builder.BlendSpace( speed )
 			.Add( 0, ClipNode( moves.Idle, true ) )
@@ -248,6 +251,7 @@ internal sealed class PedGraphLoader( string model ) : ResourceLoader<GtaSaMount
 		return builder.Create( builder.Selector()
 			.Add( ClipNode( ("ped", DeathAnim), false ), dying )
 			.Add( ClipNode( ("ped", SitAnim), true ), seated )
+			.Add( ClipNode( ("ped", FallAnim), true ), falling )
 			.Add( locomotion, builder.Constant( true ) ), Path );
 	}
 }
