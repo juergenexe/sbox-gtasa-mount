@@ -61,9 +61,15 @@ public sealed class GtaPed : BaseNpc
 		}
 
 		if ( !Renderer.IsValid() || !Renderer.Animation.IsValid ) return;
-		Renderer.Animation.Parameters.Set( PedGraphLoader.Speed, (PathVelocity ?? Animation.MoveVelocity).WithZ( 0 ).Length );
+		// Speed up at once, but ease down: changing plans (hit, scared) stops the ped for a moment, and that
+		// shouldn't flash the standing idle between walking and running off.
+		var speed = (PathVelocity ?? Animation.MoveVelocity).WithZ( 0 ).Length;
+		shownSpeed = speed >= shownSpeed ? speed : MathX.Approach( shownSpeed, speed, 450 * Time.Delta );
+		Renderer.Animation.Parameters.Set( PedGraphLoader.Speed, shownSpeed );
 		Renderer.Animation.Parameters.Set( PedGraphLoader.Seated, Seated );
 	}
+
+	float shownSpeed;
 
 	[Sync( SyncFlags.FromHost )] bool Seated { get; set; }
 	Vector3 standingOffset;
