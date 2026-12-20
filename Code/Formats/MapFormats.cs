@@ -116,7 +116,7 @@ public sealed class ColModel
 			ColModel model = null;
 			try
 			{
-				model = fourcc == "COLL" ? ReadV1( data, pos, end ) : ReadV2( data, pos, end );
+				model = (fourcc == "COLL" ? ReadV1( data, pos, end ) : ReadV2( data, pos, end ))?.Sanitized();
 			}
 			catch ( Exception e ) when ( e is ArgumentException or IndexOutOfRangeException or InvalidDataException ) { }
 
@@ -133,6 +133,26 @@ public sealed class ColModel
 	}
 
 	static RwVec3 V( byte[] d, int o ) => new( BitConverter.ToSingle( d, o ), BitConverter.ToSingle( d, o + 4 ), BitConverter.ToSingle( d, o + 8 ) );
+
+	/// <summary>No GTA model is anywhere near this big: anything past it is a misread, not geometry.</summary>
+	const float MaxExtent = 5000f;
+
+	static bool Sane( float f ) => float.IsFinite( f ) && MathF.Abs( f ) < MaxExtent;
+	static bool Sane( RwVec3 v ) => Sane( v.X ) && Sane( v.Y ) && Sane( v.Z );
+	static bool SaneBox( RwVec3 min, RwVec3 max ) => Sane( min ) && Sane( max ) && min.X <= max.X && min.Y <= max.Y && min.Z <= max.Z;
+
+	/// <summary>
+	/// Drops spheres and boxes with nonsense numbers. One NaN or infinite vertex makes the engine throw away a whole
+	/// collision mesh, and each map chunk merges hundreds of models into one, so a single bad shape would leave
+	/// a whole 500 m stretch of the map without collision.
+	/// </summary>
+	ColModel Sanitized()
+	{
+		Spheres.RemoveAll( s => !Sane( s.Center ) || !Sane( s.Radius ) || s.Radius <= 0 );
+		Boxes.RemoveAll( b => !SaneBox( b.Min, b.Max ) );
+		if ( Vertices.Any( v => !Sane( v ) ) ) { Vertices.Clear(); Faces.Clear(); }
+		return this;
+	}
 
 	static ColModel ReadV1( byte[] d, int start, int end )
 	{
@@ -166,13 +186,21 @@ public sealed class ColModel
 		var h = start + 32 + 40; // header + bounds (min, max, center, radius)
 		var baseOffset = start + 4;
 
+		// u16 spheres, u16 boxes, u16 faces, u8 lines, u8 padding, u32 flags, then the offsets of the spheres, boxes,
+		// lines (or cones), vertices, faces and face planes. Offsets count from just after the fourcc.
 		var numSpheres = BitConverter.ToUInt16( d, h );
 		var numBoxes = BitConverter.ToUInt16( d, h + 2 );
-		var numFaces = BitConverter.ToInt32( d, h + 4 );
-		var offSpheres = BitConverter.ToInt32( d, h + 16 );
-		var offBoxes = BitConverter.ToInt32( d, h + 20 );
-		var offVerts = BitConverter.ToInt32( d, h + 28 );
-		var offFaces = BitConverter.ToInt32( d, h + 32 );
+		var numFaces = (int)BitConverter.ToUInt16( d, h + 4 );
+		var offSpheres = BitConverter.ToInt32( d, h + 12 );
+		var offBoxes = BitConverter.ToInt32( d, h + 16 );
+		var offVerts = BitConverter.ToInt32( d, h + 24 );
+		var offFaces = BitConverter.ToInt32( d, h + 28 );
+
+		// An offset that points back into this header means there's nothing there.
+		var firstData = h + 36 - baseOffset;
+		if ( offSpheres < firstData ) numSpheres = 0;
+		if ( offBoxes < firstData ) numBoxes = 0;
+		if ( offVerts < firstData || offFaces < firstData ) numFaces = 0;
 
 		for ( var i = 0; i < numSpheres; i++ )
 		{

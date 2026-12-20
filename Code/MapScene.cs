@@ -138,6 +138,9 @@ internal sealed class MapBuilder( GtaSaMount host, string resourcePath, string r
 	{
 		Vector3 W( RwVec3 v ) => GtaConvert.Position( inst.Rotation.Rotate( v ) + inst.Position );
 
+		// A collision model whose placement puts it somewhere absurd would poison the whole chunk (see ColModel.Sanitized).
+		if ( !float.IsFinite( inst.Position.X + inst.Position.Y + inst.Position.Z ) ) return;
+
 		var start = chunk.CollisionVertices.Count;
 		foreach ( var v in col.Vertices ) chunk.CollisionVertices.Add( W( v ) );
 		foreach ( var (a, b, c) in col.Faces )
@@ -204,7 +207,13 @@ internal sealed class MapBuilder( GtaSaMount host, string resourcePath, string r
 		if ( chunk.CollisionIndices.Count > 0 )
 		{
 			var physics = Model.Builder.WithName( $"{resourcePath}/{name}_collision" );
-			physics.AddCollisionMesh( chunk.CollisionVertices, chunk.CollisionIndices );
+			// GTA winds its triangles the other way round from what the engine treats as the front: unflipped, the
+			// ground only stops things coming up from below, and players fall straight through it.
+			var indices = chunk.CollisionIndices;
+			for ( var i = 0; i + 2 < indices.Count; i += 3 )
+				(indices[i + 1], indices[i + 2]) = (indices[i + 2], indices[i + 1]);
+
+			physics.AddCollisionMesh( chunk.CollisionVertices, indices );
 			var collider = go.AddComponent<ModelCollider>();
 			collider.Model = physics.Create();
 			collider.Static = true;
