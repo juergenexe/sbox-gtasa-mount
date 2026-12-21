@@ -25,7 +25,7 @@ public sealed partial class GtaPlayerBody
 	bool wasAirborne;
 
 	bool aiming, firing, reloading;
-	float aimTurn;
+	float aimTurn, aimLeanFix;
 
 	/// <summary>Our own player has a gun up (not a melee weapon): the HUD draws the game's crosshair.</summary>
 	public bool AimingGun => aiming && !Melee( gun ) && Controller.IsValid() && !Controller.IsProxy;
@@ -185,8 +185,12 @@ public sealed partial class GtaPlayerBody
 			// Aiming with the right mouse; firing raises the gun too, and it stays up a moment after.
 			// Melee weapons are only up for the swing.
 			aiming = gun != "none" && (Melee( gun ) ? firing || sinceFired < 0.35f : Input.Down( "attack2" ) || DebugAim || firing || reloading || sinceFired < 0.6f);
-			if ( aiming && !Melee( gun ) ) PointGun( weapon );
-			else aimTurn = 0;
+			if ( aiming && !Melee( gun ) && !ArmAimed ) PointGun( weapon );
+			else
+			{
+				aimTurn = ArmAimed && aiming ? MathX.Lerp( aimTurn, 0, MathF.Min( 1, Time.Delta * 6 ) ) : 0;
+				aimLeanFix = 0;
+			}
 		}
 		else aiming = firing = reloading = false;
 
@@ -206,6 +210,13 @@ public sealed partial class GtaPlayerBody
 		p.Set( PedGraphLoader.Reloading, reloading );
 		p.Set( PedGraphLoader.MoveX, Vector3.Dot( flat, facing.Forward ) * scale );
 		p.Set( PedGraphLoader.MoveY, Vector3.Dot( flat, facing.Right ) * scale );
+
+		// The game's aim IK: the chest leans to aim up and down, and a one-handed gun is held out at the target.
+		var gunUp = aiming && !Melee( gun );
+		p.Set( PedGraphLoader.AimLean, gunUp ? 1f : 0f );
+		p.Set( PedGraphLoader.AimPitch, gunUp ? Math.Clamp( AimPitchDegrees() + aimLeanFix, -80, 80 ) : 0f );
+		p.Set( PedGraphLoader.ArmAim, gunUp && ArmAimed );
+		if ( gunUp && ArmAimed && ArmTarget() is { } hand ) p.Set( PedGraphLoader.AimHand, hand );
 
 		if ( local && !Climbing )
 		{
@@ -227,6 +238,44 @@ public sealed partial class GtaPlayerBody
 
 		var off = MathX.DeltaDegrees( Rotation.LookAt( barrel.WithZ( 0 ) ).Yaw(), Controller.EyeAngles.yaw );
 		aimTurn = Math.Clamp( aimTurn + off * MathF.Min( 1, Time.Delta * 6 ), -80, 80 );
+
+		// The chest's lean doesn't tilt a two-handed gun all the way: lean on until the barrel is level with the aim.
+		var pitchOff = AimPitchDegrees() - Rotation.LookAt( barrel ).Pitch();
+		aimLeanFix = Math.Clamp( aimLeanFix + pitchOff * MathF.Min( 1, Time.Delta * 6 ), -45, 45 );
+	}
+
+	/// <summary>One-handed guns are aimed with the arm, like the game's pistols, SMGs and sawn-off.</summary>
+	bool ArmAimed => hold == "onehand" && !Melee( gun );
+
+	/// <summary>Where the crosshair is: what the camera looks at, or straight along his aim for other players.</summary>
+	Vector3 AimPoint()
+	{
+		var camera = Scene.Camera;
+		var own = Controller.IsValid() && !Controller.IsProxy && camera.IsValid();
+		var from = own ? camera.WorldPosition : Controller.EyePosition;
+		var forward = own ? camera.WorldRotation.Forward : Controller.EyeAngles.Forward;
+		var tr = Scene.Trace.Ray( from, from + forward * 8000 ).IgnoreGameObjectHierarchy( Controller.GameObject ).Run();
+		// Too close (a wall right in front) would fold the arm up: aim through it instead.
+		return tr.Hit && tr.Distance > 120 ? tr.EndPosition : from + forward * 8000;
+	}
+
+	/// <summary>How far down (positive, as pitch goes) or up the chest leans, toward the crosshair.</summary>
+	float AimPitchDegrees()
+	{
+		if ( !body.TryGetBoneTransform( "spine_upper", out var chest ) ) return 0;
+		var to = AimPoint() - chest.Position;
+		return Math.Clamp( -MathF.Atan2( to.z, to.WithZ( 0 ).Length ) * 180 / MathF.PI, -70, 70 );
+	}
+
+	/// <summary>The right hand at arm's length toward the crosshair, turned so the gun's barrel points along the arm.</summary>
+	Transform? ArmTarget()
+	{
+		if ( !body.TryGetBoneTransform( "r_upperarm", out var shoulder ) || !body.TryGetBoneTransform( "r_forearm", out var elbow )
+			|| !body.TryGetBoneTransform( "r_hand", out var hand ) ) return null;
+		var reach = shoulder.Position.Distance( elbow.Position ) + elbow.Position.Distance( hand.Position );
+		var direction = (AimPoint() - shoulder.Position).Normal;
+		// The game's guns lie along -Y of the hand (see PointGun): turn that onto the aim, the gun's top up.
+		return new Transform( shoulder.Position + direction * reach * 0.97f, Rotation.LookAt( direction, Vector3.Up ) * Rotation.FromYaw( 90 ) );
 	}
 
 	// ------------------------------------------------------------------ camera

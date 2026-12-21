@@ -240,6 +240,12 @@ internal sealed class PedGraphLoader( string model, bool player = false ) : Reso
 
 	/// <summary>The player's extra parameters: jumping and climbing, what's in hand, aiming, firing, reloading.</summary>
 	public const string Jump = "jump", Climb = "climb", Climbing = "climbing", Hold = "hold", Gun = "gun", Aiming = "aiming", Firing = "firing", Reloading = "reloading", MoveX = "move_x", MoveY = "move_y";
+
+	/// <summary>
+	/// Aiming like the game's IK: a one-handed gun's arm reaches for <see cref="AimHand"/> (the game's arm aim),
+	/// and the chest leans by <see cref="AimPitch"/> degrees (positive down) to aim up and down, weighted by <see cref="AimLean"/>.
+	/// </summary>
+	public const string ArmAim = "arm_aim", AimHand = "aim_hand", AimPitch = "aim_pitch", AimLean = "aim_lean";
 	public static readonly string[] JumpStages = ["none", "launch", "glide", "land"];
 	public static readonly string[] ClimbStages = ["none", "jump", "pull", "stand"];
 	public static readonly string[] Holds = ["none", "onehand", "twohand"];
@@ -319,6 +325,10 @@ internal sealed class PedGraphLoader( string model, bool player = false ) : Reso
 		var moveX = player ? builder.FloatParameter( MoveX ) : default;
 		var moveY = player ? builder.FloatParameter( MoveY ) : default;
 		var climbing = player ? builder.BoolParameter( Climbing ) : default;
+		var armAim = player ? builder.BoolParameter( ArmAim ) : default;
+		var aimHand = player ? builder.TargetParameter( AimHand ) : default;
+		var aimPitch = player ? builder.FloatParameter( AimPitch ) : default;
+		var aimLean = player ? builder.FloatParameter( AimLean ) : default;
 
 		// A Selector picks its option once, when it starts playing, and then keeps it: CJ stayed standing in a seat
 		// he got into, and never died or swam. Switch re-checks every frame, through a state machine.
@@ -425,7 +435,19 @@ internal sealed class PedGraphLoader( string model, bool player = false ) : Reso
 			("jump", Once( ("ped", "CLIMB_jump") )),
 			("pull", Once( ("ped", "CLIMB_Pull") )),
 			("stand", Once( ("ped", "CLIMB_Stand") )) );
-		var root = Switch( layered, 0.2f,
+		// The chest leans to aim up and down; a pistol's arm is then straightened at the target.
+		var leaning = builder.LookAt( layered, aimPitch, builder.Constant( 0f ), new GraphBuilder.LookAtSettings
+		{
+			// Angles are in the model's space; the chain is listed from the end to the root, weights descending.
+			ReferenceBone = "root",
+			Bones = [new GraphBuilder.LookAtBone( "spine_upper", 0.6f ), new GraphBuilder.LookAtBone( "spine", 0.4f )],
+			Weight = aimLean,
+			PitchLimit = 80,
+			YawLimit = 0,
+		} );
+		var aimed = builder.TwoBoneIK( leaning, "r_hand", aimHand, new GraphBuilder.TwoBoneIKSettings { Enabled = armAim, WorldSpace = true, BlendTime = 0.12f } );
+
+		var root = Switch( aimed, 0.2f,
 			(ClipNode( ("ped", DeathAnim), false ), dying),
 			(ClipNode( ("ped", SitAnim), true ), seated),
 			(swim, swimming),
