@@ -271,34 +271,6 @@ public sealed class GtaPed : BaseNpc
 		.OrderBy( p => p.WorldPosition.Distance( WorldPosition ) )
 		.Select( p => p.GameObject ).FirstOrDefault();
 
-	/// <summary>A player within range holding a weapon whose aim passes close to this ped.</summary>
-	GameObject PlayerAimingAtMe()
-	{
-		var chest = WorldPosition + Vector3.Up * 48;
-		foreach ( var player in Scene.GetAllComponents<PlayerController>() )
-		{
-			var eye = player.EyePosition;
-			var toPed = chest - eye;
-			if ( toPed.Length > 1500 ) continue;
-			if ( !player.GameObject.GetComponentsInChildren<BaseCombatWeapon>().Any( IsGun ) ) continue;
-
-			var forward = player.EyeAngles.Forward;
-			var along = Vector3.Dot( toPed, forward );
-			if ( along <= 0 ) continue;
-			if ( (toPed - forward * along).Length < 22 + along * 0.02f ) return player.GameObject;
-		}
-		return null;
-	}
-
-	/// <summary>A gun, not a tool: the physgun and toolgun are weapons too, and peds don't mind those.</summary>
-	static bool IsGun( BaseCombatWeapon weapon )
-	{
-		if ( weapon is GtaWeapon gta ) return gta.UsesAmmo;
-		for ( var t = weapon.GetType(); t is not null; t = t.BaseType )
-			if ( t.Name == "BaseBulletWeapon" ) return true;
-		return false;
-	}
-
 	protected override void OnDamaged( IDamageable.DamageEvent e )
 	{
 		GtaWanted.Crime( e.Instigator, GetComponent<GtaCop>().IsValid() ? 2 : 1 );
