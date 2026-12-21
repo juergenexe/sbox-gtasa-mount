@@ -10,11 +10,14 @@ namespace GtaSa;
 /// </summary>
 public sealed class GtaPopulation : Component
 {
-	[ConVar( "gtasa_peds", Saved = true, Help = "How many people walk around near each player on San Andreas maps (0 for none)." )]
-	public static int PedCount { get; set; } = 18;
+	[ConVar( "gtasa_peds", Saved = true, Help = "The most people walking around near each player on San Andreas maps (0 for none). How many there are follows the game's own numbers for the area and time of day." )]
+	public static int PedCount { get; set; } = 40;
 
-	[ConVar( "gtasa_traffic", Saved = true, Help = "How many cars drive around near each player on San Andreas maps (0 for none)." )]
-	public static int CarCount { get; set; } = 12;
+	[ConVar( "gtasa_traffic", Saved = true, Help = "The most cars driving around near each player on San Andreas maps (0 for none). How many there are follows the game's own numbers for the area and time of day." )]
+	public static int CarCount { get; set; } = 30;
+
+	[ConVar( "gtasa_density", Saved = true, Help = "Scales the game's own population numbers (1 = as in the game; the default is busier)." )]
+	public static float Density { get; set; } = 2;
 
 	const float Inner = 70, Outer = 170, Gone = 230; // metres
 
@@ -74,11 +77,81 @@ public sealed class GtaPopulation : Component
 
 		var anchor = Random.Shared.FromList( players );
 		pedPool.Tick( this, WantedPeds( anchor ) );
-		carPool.Tick( this, mount.TrafficCars );
+		carPool.Tick( this, WantedCars( anchor ) );
 
-		if ( peds.Count < PedCount * players.Count && pedPool.Any ) SpawnPed( anchor );
-		else if ( cars.Count < CarCount * players.Count && carPool.Any && pedPool.Any ) SpawnCar( anchor );
+		// As many as the game has about at this place and hour (popcycle.dat), up to the convars' limits.
+		var (pedTarget, carTarget) = Targets( players );
+		if ( peds.Count < pedTarget && pedPool.Any ) SpawnPed( anchor );
+		else if ( cars.Count < carTarget && carPool.Any && pedPool.Any ) SpawnCar( anchor );
 	}
+
+	static float Hour => GtaTimeCycle.Current?.Hour ?? 12;
+
+	/// <summary>How many peds and cars the game wants around the players, summed over them.</summary>
+	(int Peds, int Cars) Targets( List<Vector3> players )
+	{
+		if ( mount.PopCycle is not { } cycle ) return (PedCount * players.Count, CarCount * players.Count);
+		int peds = 0, cars = 0;
+		foreach ( var player in players )
+		{
+			var row = cycle.At( mount.ZoneTypeAt( ToGta( player ) ), Hour );
+			peds += Math.Min( PedCount, (int)MathF.Round( row.Peds * Density ) );
+			cars += Math.Min( CarCount, (int)MathF.Round( row.Cars * Density ) );
+		}
+		return (peds, cars);
+	}
+
+	/// <summary>
+	/// Who the game would have walking about at a GTA-space point now: one of its population groups for the area
+	/// (workers, business people, beach folk, ...), picked by the area's shares at this hour; or, on a gang's turf,
+	/// that gang's members as often as the area's gang share says.
+	/// </summary>
+	IReadOnlyList<string> PedGroupAt( Vector3 gta )
+	{
+		if ( mount.PopCycle is not { } cycle ) return mount.Civilians;
+		var row = cycle.At( mount.ZoneTypeAt( gta ), Hour );
+
+		if ( GtaGangs.At( gta ) is { } gang && Random.Shared.Float( 100 ) < row.Gang * 0.6f && mount.PedsOfType( $"GANG{gang + 1}" ) is { Count: > 0 } members )
+			return members;
+
+		if ( PickShare( row.Shares ) is { } group && group < cycle.PedGroups.Count )
+		{
+			var models = cycle.PedGroups[group][mount.CityAt( gta )].Where( mount.HasPed ).ToList();
+			if ( models.Count > 0 ) return models;
+		}
+		return mount.Civilians;
+	}
+
+	/// <summary>The cars of the population group the game would pick at a GTA-space point now (or a gang's, on its turf).</summary>
+	IReadOnlyList<string> CarGroupAt( Vector3 gta )
+	{
+		if ( mount.PopCycle is not { } cycle ) return mount.TrafficCars;
+		var row = cycle.At( mount.ZoneTypeAt( gta ), Hour );
+
+		var group = GtaGangs.At( gta ) is { } gang && Random.Shared.Float( 100 ) < row.Gang * 0.4f ? PopCycleFile.Groups + gang : PickShare( row.Shares );
+		if ( group is { } g && g < cycle.CarGroups.Count )
+		{
+			var models = cycle.CarGroups[g].Where( mount.IsTrafficCar ).ToList();
+			if ( models.Count > 0 ) return models;
+		}
+		return mount.TrafficCars;
+	}
+
+	/// <summary>A group index, weighted by the shares (percentages that needn't add up to 100), or null if all are 0.</summary>
+	static int? PickShare( float[] shares )
+	{
+		var total = shares.Sum();
+		if ( total <= 0 ) return null;
+		var at = Random.Shared.Float( total );
+		for ( var i = 0; i < shares.Length; i++ )
+		{
+			at -= shares[i];
+			if ( at < 0 ) return i;
+		}
+		return shares.Length - 1;
+	}
+
+	IReadOnlyList<string> WantedCars( Vector3 player ) => CarGroupAt( ToGta( player ) );
 
 	readonly Dictionary<string, PrefabFile> prefabs = new();
 
@@ -124,13 +197,8 @@ public sealed class GtaPopulation : Component
 		}
 	}
 
-	/// <summary>A gang's members while the player is on its turf, so they're in the pool when they're wanted.</summary>
-	IReadOnlyList<string> WantedPeds( Vector3 player )
-	{
-		if ( GtaGangs.At( ToGta( player ) ) is { } gang && Random.Shared.Float() < 0.5f && mount.PedsOfType( $"GANG{gang + 1}" ) is { Count: > 0 } members )
-			return members;
-		return mount.Civilians;
-	}
+	/// <summary>The models the area around a player calls for, so they're in the pool when they're wanted.</summary>
+	IReadOnlyList<string> WantedPeds( Vector3 player ) => PedGroupAt( ToGta( player ) );
 
 	/// <summary>The mount builds its prefabs on first use, so they're loaded before they can be cloned.</summary>
 	async Task<GameObject> Clone( string path, Transform at )
@@ -225,10 +293,8 @@ public sealed class GtaPopulation : Component
 		var node = PickNode( footpaths, player );
 		if ( node is null ) return;
 
-		// In a gang's turf, most of the people about are its members (those the pool has).
-		var model = pedPool.Pick();
-		if ( GtaGangs.At( node.Position ) is { } gang && Random.Shared.Float() < 0.6f && mount.PedsOfType( $"GANG{gang + 1}" ) is { Count: > 0 } members )
-			model = pedPool.Pick( members ) ?? model;
+		// Whoever the game would have here now, from the models in the pool (any of them if none fits).
+		var model = pedPool.Pick( PedGroupAt( node.Position ) ) ?? pedPool.Pick();
 		var side = Random.Shared.Float( -1, 1 ) * MathF.Max( node.Width, 1 ) * 0.5f;
 		var start = ToWorld( node.Position ) + new Vector3( side, side, 0 ) * GtaConvert.Scale * 0.7f;
 		if ( Ground( start ) is not { } ground ) return;
@@ -257,7 +323,7 @@ public sealed class GtaPopulation : Component
 		// Don't drop a car on top of another one.
 		if ( Scene.Trace.Sphere( 150, ground + Vector3.Up * 80, ground + Vector3.Up * 81 ).WithAnyTags( "removable", "player", "npc" ).Run().Hit ) return;
 
-		var model = carPool.Pick();
+		var model = carPool.Pick( CarGroupAt( node.Position ) ) ?? carPool.Pick();
 		var go = await Clone( carPool.Path( model ),
 			new Transform( ground + Vector3.Up * 30, Rotation.LookAt( forward.WithZ( 0 ) ) ) );
 		if ( !go.IsValid() ) return;

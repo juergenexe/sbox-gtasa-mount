@@ -81,7 +81,7 @@ public sealed class GxtFile
 /// <summary>data/info.zon: the named areas of San Andreas (Ganton, Idlewood, ...), as boxes with a text key.</summary>
 public static class ZoneFile
 {
-	public readonly record struct Zone( Vector3 Min, Vector3 Max, string TextKey, string Name = null )
+	public readonly record struct Zone( Vector3 Min, Vector3 Max, string TextKey, string Name = null, int Level = 0 )
 	{
 		public float Area => (Max.x - Min.x) * (Max.y - Min.y);
 	}
@@ -100,7 +100,7 @@ public static class ZoneFile
 			var p = line.Split( ',' ).Select( x => x.Trim() ).ToArray();
 			if ( p.Length < 10 ) continue;
 			float F( int i ) => float.TryParse( p[i], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var f ) ? f : 0;
-			zones.Add( new Zone( new Vector3( F( 2 ), F( 3 ), F( 4 ) ), new Vector3( F( 5 ), F( 6 ), F( 7 ) ), p[9], p[0] ) );
+			zones.Add( new Zone( new Vector3( F( 2 ), F( 3 ), F( 4 ) ), new Vector3( F( 5 ), F( 6 ), F( 7 ) ), p[9], p[0], (int)F( 8 ) ) );
 		}
 		return zones;
 	}

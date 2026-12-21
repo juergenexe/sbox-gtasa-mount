@@ -82,6 +82,70 @@ public sealed class GtaSaMount : BaseGameMount
 		return best is { } b ? Text[b.TextKey] : null;
 	}
 
+	PopCycleFile _popCycle;
+	Dictionary<string, int> _zoneTypes;
+	List<ZoneFile.Zone> _cities;
+
+	/// <summary>The game's population cycle (popcycle.dat, cargrp.dat, pedgrp.dat), or null without them.</summary>
+	internal PopCycleFile PopCycle
+	{
+		get
+		{
+			if ( _popCycle is not null ) return _popCycle;
+			if ( !_files.TryGetValue( "data/popcycle.dat", out var pop ) || !_files.TryGetValue( "data/cargrp.dat", out var cars )
+				|| !_files.TryGetValue( "data/pedgrp.dat", out var peds ) ) return null;
+			try { _popCycle = PopCycleFile.Parse( ReadText( pop ), ReadText( cars ), ReadText( peds ) ); }
+			catch ( Exception e ) { Log.Warning( $"[gtasa] Population cycle: {e.Message}" ); }
+			return _popCycle;
+		}
+	}
+
+	/// <summary>
+	/// The population type of the area a GTA-space point is in: the type the mission script gives the smallest zone
+	/// around it that has one. Countryside where none does.
+	/// </summary>
+	internal int ZoneTypeAt( Vector3 gta )
+	{
+		_zones ??= _files.TryGetValue( "data/info.zon", out var path ) ? ZoneFile.Parse( ReadText( path ) ) : new();
+		if ( _zoneTypes is null )
+		{
+			_zoneTypes = new( StringComparer.OrdinalIgnoreCase );
+			if ( _files.TryGetValue( "data/script/main.scm", out var scm ) )
+			{
+				try { _zoneTypes = PopCycleFile.ZoneTypesFromScript( _fs.ReadAllBytes( scm ).ToArray() ); }
+				catch ( Exception e ) { Log.Warning( $"[gtasa] Zone types: {e.Message}" ); }
+			}
+		}
+
+		int? best = null;
+		var area = float.MaxValue;
+		foreach ( var z in _zones )
+		{
+			if ( z.Name is null || !_zoneTypes.TryGetValue( z.Name, out var type ) || z.Area >= area ) continue;
+			if ( gta.x < z.Min.x || gta.x > z.Max.x || gta.y < z.Min.y || gta.y > z.Max.y || gta.z < z.Min.z || gta.z > z.Max.z ) continue;
+			best = type;
+			area = z.Area;
+		}
+		return best ?? 3;
+	}
+
+	/// <summary>Which city a GTA-space point is in, from data/map.zon: 0 Los Santos (and the country), 1 San Fierro, 2 Las Venturas.</summary>
+	internal int CityAt( Vector3 gta )
+	{
+		_cities ??= _files.TryGetValue( "data/map.zon", out var path ) ? ZoneFile.Parse( ReadText( path ) ) : new();
+		foreach ( var z in _cities )
+			if ( gta.x >= z.Min.x && gta.x <= z.Max.x && gta.y >= z.Min.y && gta.y <= z.Max.y )
+				return Math.Clamp( z.Level - 1, 0, 2 );
+		return 0;
+	}
+
+	/// <summary>Whether a vehicle model can drive in traffic: the game has it, and the mount makes a drivable prefab of it.</summary>
+	internal bool IsTrafficCar( string model ) => _models.TryGetValue( model, out var d ) && d.Kind == "vehicles"
+		&& d.VehicleType is "car" or "mtruck" or "quad" && _content.ContainsKey( $"{d.Model}.dff" );
+
+	/// <summary>A ped model the game has (with its .dff), by name.</summary>
+	internal bool HasPed( string model ) => _models.TryGetValue( model, out var d ) && d.Kind == "peds" && _content.ContainsKey( $"{d.Model}.dff" );
+
 	/// <summary>
 	/// The proportional character widths from data/fonts.dat, one table of 208 per font, in the file's order
 	/// (the gothic font in font2.txd first, then the subtitle font in font1.txd).
@@ -156,7 +220,7 @@ public sealed class GtaSaMount : BaseGameMount
 		// Mounting again starts over: lookups cached while nothing was indexed would otherwise stay "not found".
 		_content.Clear(); _models.Clear(); _modelsById.Clear(); _txdParents.Clear(); _ifpSources.Clear(); _moveNames.Clear();
 		_txds.Clear(); _textures.Clear(); _materials.Clear(); _ifps.Clear(); _rigs.Clear(); _moves.Clear();
-		_timeCycle = null; _fontWidths = null; _gxt = null; _zones = null; _paths = null; _trafficCars = null; _civilians = null; _turf = null; _carCols = null; _pickups = null;
+		_timeCycle = null; _fontWidths = null; _gxt = null; _zones = null; _paths = null; _trafficCars = null; _civilians = null; _turf = null; _carCols = null; _pickups = null; _popCycle = null; _zoneTypes = null; _cities = null;
 
 		IndexArchives();
 		IndexLooseFiles();
