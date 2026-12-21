@@ -11,8 +11,8 @@ public sealed partial class GtaPlayerBody
 	/// <summary>How fast he moves while aiming: the game's gun walk.</summary>
 	const float AimSpeed = 95;
 
-	/// <summary>The camera: well behind and above on foot, close over the right shoulder while aiming.</summary>
-	static readonly Vector3 FootCamera = new( 190, 0, 28 ), AimCamera = new( 85, -32, 10 );
+	/// <summary>The camera: well behind and above on foot, close over the right shoulder while aiming (CJ on the left of the screen).</summary>
+	static readonly Vector3 FootCamera = new( 190, 0, 28 ), AimCamera = new( 85, 32, 10 );
 
 	float yaw;
 	bool yawSet;
@@ -25,6 +25,16 @@ public sealed partial class GtaPlayerBody
 	bool wasAirborne;
 
 	bool aiming, firing, reloading;
+	float aimTurn;
+
+	/// <summary>Our own player has a gun up (not a melee weapon): the HUD draws the game's crosshair.</summary>
+	public bool AimingGun => aiming && !Melee( gun ) && Controller.IsValid() && !Controller.IsProxy;
+
+	/// <summary>For testing from the editor, where the mouse can't be held: aim as if the right button were down.</summary>
+	[ConVar( "gtasa_debug_aim", Help = "Testing: aim as if the right mouse button were held." )]
+	public static bool DebugAim { get; set; }
+
+	static bool Melee( string group ) => group is "fists" or "bat" or "knife" or "chainsaw";
 	string hold = "none", gun = "none";
 
 	/// <summary>The jog and sprint of the ped's own animations, so his feet don't skate.</summary>
@@ -59,7 +69,8 @@ public sealed partial class GtaPlayerBody
 
 		var target = yaw;
 		var flat = velocity.WithZ( 0 );
-		if ( local && (aiming || swimming && flat.Length < 20) ) target = Controller.EyeAngles.yaw;
+		if ( local && aiming ) target = Controller.EyeAngles.yaw + aimTurn;
+		else if ( local && swimming && flat.Length < 20 ) target = Controller.EyeAngles.yaw;
 		else if ( flat.Length > 25 ) target = Rotation.LookAt( flat ).Yaw();
 
 		// The game's turn: quick, but a turn, not a snap.
@@ -172,7 +183,10 @@ public sealed partial class GtaPlayerBody
 			firing = Input.Down( "attack1" ) && !reloading;
 			if ( firing ) sinceFired = 0;
 			// Aiming with the right mouse; firing raises the gun too, and it stays up a moment after.
-			aiming = gun != "none" && (Input.Down( "attack2" ) || firing || reloading || sinceFired < 0.6f);
+			// Melee weapons are only up for the swing.
+			aiming = gun != "none" && (Melee( gun ) ? firing || sinceFired < 0.35f : Input.Down( "attack2" ) || DebugAim || firing || reloading || sinceFired < 0.6f);
+			if ( aiming && !Melee( gun ) ) PointGun( weapon );
+			else aimTurn = 0;
 		}
 		else aiming = firing = reloading = false;
 
@@ -184,6 +198,7 @@ public sealed partial class GtaPlayerBody
 		var p = body.Animation.Parameters;
 		p.Set( PedGraphLoader.Jump, busy ? "none" : JumpStage() );
 		p.Set( PedGraphLoader.Climb, busy ? "none" : climbStage );
+		p.Set( PedGraphLoader.Climbing, !busy && Climbing );
 		p.Set( PedGraphLoader.Hold, hold );
 		p.Set( PedGraphLoader.Gun, gun );
 		p.Set( PedGraphLoader.Aiming, aiming );
@@ -197,6 +212,21 @@ public sealed partial class GtaPlayerBody
 			Controller.WalkSpeed = aiming ? AimSpeed : runSpeed;
 			Controller.RunSpeed = aiming ? AimSpeed : sprintSpeed;
 		}
+	}
+
+	/// <summary>
+	/// The aim animations hold the gun off to one side of the body's heading (the game straightens it with IK);
+	/// turn the body by however far the barrel is off the camera's aim, so the gun points where you look.
+	/// </summary>
+	void PointGun( BaseCombatWeapon weapon )
+	{
+		if ( weapon?.WorldModel is not { } model || !model.IsValid() ) return;
+		// The game's guns lie along its X axis (s&box's -Y) with the barrel at the far end; sandbox's point forward.
+		var barrel = weapon is GtaWeapon ? model.WorldRotation.Right : model.WorldRotation.Forward;
+		if ( barrel.WithZ( 0 ).Length < 0.1f ) return;
+
+		var off = MathX.DeltaDegrees( Rotation.LookAt( barrel.WithZ( 0 ) ).Yaw(), Controller.EyeAngles.yaw );
+		aimTurn = Math.Clamp( aimTurn + off * MathF.Min( 1, Time.Delta * 6 ), -80, 80 );
 	}
 
 	// ------------------------------------------------------------------ camera
@@ -227,8 +257,16 @@ public sealed partial class GtaPlayerBody
 	/// <summary>Jump at a wall up to a little over head height and he climbs it, like the game.</summary>
 	void TryClimb()
 	{
-		if ( Climbing || !Input.Pressed( "jump" ) || !Controller.IsOnGround || Controller.IsSwimming || Controller.Body is null ) return;
-		if ( seat.IsValid() && seat.GetOccupant() == Controller ) return;
+		if ( Input.Pressed( "jump" ) ) StartClimb();
+	}
+
+	/// <summary>Climb the wall or ledge in front, if there is one to climb. True if he started climbing.</summary>
+	public bool StartClimb()
+	{
+		// The controller may have taken the jump already this frame, so just off the ground still counts.
+		var grounded = Controller.IsOnGround || sinceGrounded < 0.15f;
+		if ( Climbing || !grounded || Controller.IsSwimming || Controller.Body is null ) return false;
+		if ( seat.IsValid() && seat.GetOccupant() == Controller ) return false;
 
 		var forward = Rotation.FromYaw( yaw ).Forward;
 		var wish = Controller.WishVelocity.WithZ( 0 );
@@ -236,21 +274,29 @@ public sealed partial class GtaPlayerBody
 
 		var feet = Controller.WorldPosition;
 		var wall = ClimbTrace( feet + Vector3.Up * 40, feet + Vector3.Up * 40 + forward * 48 ).Run();
-		if ( !wall.Hit || wall.Normal.z > 0.5f ) return;
+		if ( !wall.Hit || wall.Normal.z > 0.5f ) return false;
 
-		var over = wall.EndPosition + forward * 20;
-		var top = ClimbTrace( over.WithZ( feet.z + 250 ), over.WithZ( feet.z + 45 ) ).Run();
-		if ( !top.Hit || top.StartedSolid || top.Normal.z < 0.7f ) return;
+		// The top: just past the face for a fence or wall's edge, further in for a ledge or a roof.
+		SceneTraceResult top = default;
+		var over = wall.EndPosition;
+		foreach ( var depth in new[] { 4f, 10f, 20f, 32f } )
+		{
+			over = wall.EndPosition + forward * depth;
+			top = ClimbTrace( over.WithZ( feet.z + 250 ), over.WithZ( feet.z + 45 ) ).Run();
+			if ( top.Hit && !top.StartedSolid && top.Normal.z > 0.7f ) break;
+		}
+		if ( !top.Hit || top.StartedSolid || top.Normal.z < 0.7f ) return false;
 
 		var height = top.EndPosition.z - feet.z;
-		if ( height < 55 || height > 240 ) return;
+		if ( height < 55 || height > 240 ) return false;
 
 		// Room to stand up there, and nothing in the way of getting over the edge.
-		if ( ClimbTrace( top.EndPosition + Vector3.Up * 2, top.EndPosition + Vector3.Up * 72 ).Run().Hit ) return;
-		if ( ClimbTrace( feet.WithZ( top.EndPosition.z + 40 ), over.WithZ( top.EndPosition.z + 40 ) ).Run().Hit ) return;
+		if ( ClimbTrace( top.EndPosition + Vector3.Up * 2, top.EndPosition + Vector3.Up * 72 ).Run().Hit ) return false;
+		if ( ClimbTrace( feet.WithZ( top.EndPosition.z + 40 ), over.WithZ( top.EndPosition.z + 40 ) ).Run().Hit ) return false;
 
 		climbFrom = feet;
 		climbWall = (wall.EndPosition - forward * (Controller.BodyRadius + 2)).WithZ( feet.z );
+		// Thin (a fence): over and down the far side is beyond this; stand on top, like the game's climb does.
 		climbTop = top.EndPosition + forward * 10 + Vector3.Up * 2;
 		climbYaw = Rotation.LookAt( forward ).Yaw();
 		yaw = climbYaw;
@@ -261,6 +307,7 @@ public sealed partial class GtaPlayerBody
 		Controller.UseInputControls = false;
 		Controller.Body.Gravity = false;
 		Controller.Body.Velocity = Vector3.Zero;
+		return true;
 	}
 
 	/// <summary>Moves him through the climb; true while climbing.</summary>

@@ -113,7 +113,7 @@ internal sealed class GtaFont
 internal sealed class GtaHudAssets
 {
 	public GtaFont Subtitles, Pricedown, Gothic, Menu;
-	public Texture Fist, RadarCentre, RadarNorth;
+	public Texture Fist, RadarCentre, RadarNorth, Crosshair;
 	readonly Dictionary<string, Texture> _blips = new( StringComparer.OrdinalIgnoreCase );
 	readonly Dictionary<string, Texture> _icons = new( StringComparer.OrdinalIgnoreCase );
 	readonly GtaSaMount _mount;
@@ -154,11 +154,32 @@ internal sealed class GtaHudAssets
 		Fist = Hud( "fist" );
 		RadarCentre = Hud( "radar_centre" );
 		RadarNorth = Hud( "radar_north" );
+		Crosshair = MirroredFourWays( "hud", "siteM16" );
 
 		RadarMap = BuildRadarMap( mount );
 	}
 
 	Texture Hud( string name ) => Texture( "hud", name );
+
+	/// <summary>The game stores its crosshair as one corner and draws it four times mirrored: put the four together.</summary>
+	Texture MirroredFourWays( string txd, string name )
+	{
+		var tex = _mount.GetTxd( txd )?.Textures.FirstOrDefault( t => t.Name.Equals( name, StringComparison.OrdinalIgnoreCase ) );
+		if ( tex is null ) return null;
+		var rgba = tex.DecodeRgba();
+		int w = tex.Width, h = tex.Height;
+		var full = new byte[w * 2 * h * 2 * 4];
+		for ( var y = 0; y < h * 2; y++ )
+		{
+			for ( var x = 0; x < w * 2; x++ )
+			{
+				var sx = x < w ? x : w * 2 - 1 - x;
+				var sy = y < h ? y : h * 2 - 1 - y;
+				Array.Copy( rgba, (sy * w + sx) * 4, full, (y * w * 2 + x) * 4, 4 );
+			}
+		}
+		return global::Sandbox.Texture.Create( w * 2, h * 2 ).WithData( full ).Finish();
+	}
 
 	Texture Texture( string txd, string name )
 	{

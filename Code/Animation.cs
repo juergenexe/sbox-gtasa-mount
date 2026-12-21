@@ -239,7 +239,7 @@ internal sealed class PedGraphLoader( string model, bool player = false ) : Reso
 	public const string UpperBody = "upper_body";
 
 	/// <summary>The player's extra parameters: jumping and climbing, what's in hand, aiming, firing, reloading.</summary>
-	public const string Jump = "jump", Climb = "climb", Hold = "hold", Gun = "gun", Aiming = "aiming", Firing = "firing", Reloading = "reloading", MoveX = "move_x", MoveY = "move_y";
+	public const string Jump = "jump", Climb = "climb", Climbing = "climbing", Hold = "hold", Gun = "gun", Aiming = "aiming", Firing = "firing", Reloading = "reloading", MoveX = "move_x", MoveY = "move_y";
 	public static readonly string[] JumpStages = ["none", "launch", "glide", "land"];
 	public static readonly string[] ClimbStages = ["none", "jump", "pull", "stand"];
 	public static readonly string[] Holds = ["none", "onehand", "twohand"];
@@ -318,6 +318,43 @@ internal sealed class PedGraphLoader( string model, bool player = false ) : Reso
 		var reloading = player ? builder.BoolParameter( Reloading ) : default;
 		var moveX = player ? builder.FloatParameter( MoveX ) : default;
 		var moveY = player ? builder.FloatParameter( MoveY ) : default;
+		var climbing = player ? builder.BoolParameter( Climbing ) : default;
+
+		// A Selector picks its option once, when it starts playing, and then keeps it: CJ stayed standing in a seat
+		// he got into, and never died or swam. Switch re-checks every frame, through a state machine.
+		// A state machine used as a layer takes its weight and mask from its states, not from the layer: pass them here.
+		GraphBuilder.Node Switch( GraphBuilder.Node fallback, float blend, params (GraphBuilder.Node Pose, GraphBuilder.Node When)[] options ) =>
+			LayerSwitch( null, fallback, blend, options );
+
+		GraphBuilder.Node LayerSwitch( GraphBuilder.LayerSettings layer, GraphBuilder.Node fallback, float blend, params (GraphBuilder.Node Pose, GraphBuilder.Node When)[] options )
+		{
+			GraphBuilder.StateMachineBuilder.StateSettings State() => layer is null ? new() : new() { LayerWeight = layer.Weight, LayerBoneMask = layer.BoneMask };
+			var machine = builder.StateMachine();
+			var states = new List<(GraphBuilder.StateMachineBuilder.State State, GraphBuilder.Node When)>
+			{
+				(machine.AddState( fallback, State() ), builder.Not( builder.Or( options.Select( o => o.When ).ToArray() ) )),
+			};
+			for ( var i = 0; i < options.Length; i++ )
+			{
+				// The first option that holds wins, as in a Selector.
+				var when = i == 0 ? options[i].When : builder.And( options[i].When, builder.Not( builder.Or( options[..i].Select( o => o.When ).ToArray() ) ) );
+				states.Add( (machine.AddState( options[i].Pose, State() ), when) );
+			}
+			for ( var from = 0; from < states.Count; from++ )
+			for ( var to = 0; to < states.Count; to++ )
+			{
+				if ( from != to )
+					machine.AddTransition( states[from].State, states[to].State, states[to].When, new GraphBuilder.TransitionSettings { Duration = blend } );
+			}
+			return machine;
+		}
+
+		// The same for an ID: the option named by the parameter's value, else the fallback.
+		GraphBuilder.Node IdSwitch( GraphBuilder.Node id, GraphBuilder.Node fallback, float blend, params (string Id, GraphBuilder.Node Pose)[] options ) =>
+			LayerIdSwitch( null, id, fallback, blend, options );
+
+		GraphBuilder.Node LayerIdSwitch( GraphBuilder.LayerSettings layer, GraphBuilder.Node id, GraphBuilder.Node fallback, float blend, params (string Id, GraphBuilder.Node Pose)[] options ) =>
+			LayerSwitch( layer, fallback, blend, options.Select( o => (o.Pose, builder.IdCompare( id, o.Id, true )) ).ToArray() );
 
 		var locomotion = builder.BlendSpace( speed )
 			.Add( 0, ClipNode( moves.Idle, true ) )
@@ -327,11 +364,10 @@ internal sealed class PedGraphLoader( string model, bool player = false ) : Reso
 
 		if ( !player )
 		{
-			return builder.Create( builder.Selector()
-				.Add( ClipNode( ("ped", DeathAnim), false ), dying )
-				.Add( ClipNode( ("ped", SitAnim), true ), seated )
-				.Add( ClipNode( ("ped", FallAnim), true ), falling )
-				.Add( locomotion, builder.Constant( true ) ), Path );
+			return builder.Create( Switch( locomotion, 0.2f,
+				(ClipNode( ("ped", DeathAnim), false ), dying),
+				(ClipNode( ("ped", SitAnim), true ), seated),
+				(ClipNode( ("ped", FallAnim), true ), falling) ), Path );
 		}
 
 		GraphBuilder.Node Once( (string, string) a ) => ClipNode( a, false );
@@ -347,7 +383,7 @@ internal sealed class PedGraphLoader( string model, bool player = false ) : Reso
 			.Add( moves.WalkSpeed, ClipNode( moves.Walk, true ) )
 			.Add( moves.RunSpeed, ClipNode( ("ped", "run_1armed"), true ) )
 			.Add( moves.SprintSpeed, ClipNode( moves.Sprint, true ) );
-		var carrying = builder.IdBasedSelector( hold, [("twohand", armed), ("onehand", oneHand)], locomotion );
+		var carrying = IdSwitch( hold, locomotion, 0.2f, ("twohand", armed), ("onehand", oneHand) );
 
 		// Aiming: the legs strafe (the game's gun walk) while the body keeps facing the target.
 		var gunMove = builder.BlendSpace2D( moveX, moveY )
@@ -357,44 +393,44 @@ internal sealed class PedGraphLoader( string model, bool player = false ) : Reso
 			.Add( new Vector2( 0, -90 ), ClipNode( ("ped", "GunMove_L"), true ) )
 			.Add( new Vector2( 0, 90 ), ClipNode( ("ped", "GunMove_R"), true ) );
 
-		var jumping = builder.IdBasedSelector( jump, [
+		var jumping = IdSwitch( jump, carrying, 0.1f,
 			("launch", Once( ("ped", "JUMP_launch") )),
 			("glide", ClipNode( ("ped", "JUMP_glide"), true )),
-			("land", Once( ("ped", "JUMP_land") )),
-		], carrying );
+			("land", Once( ("ped", "JUMP_land") )) );
 
-		var legs = builder.Selector()
-			.Add( ClipNode( ("ped", DeathAnim), false ), dying )
-			.Add( ClipNode( ("ped", SitAnim), true ), seated )
-			.Add( builder.Selector()
-				.Add( ClipNode( Under, true ), underwater )
-				.Add( builder.BlendSpace( speed ).Add( 0, ClipNode( Tread, true ) ).Add( 110, ClipNode( Breast, true ) ).Add( 260, ClipNode( Crawl, true ) ), builder.Constant( true ) ), swimming )
-			.Add( builder.IdBasedSelector( climb, [
-				("jump", Once( ("ped", "CLIMB_jump") )),
-				("pull", Once( ("ped", "CLIMB_Pull") )),
-				("stand", Once( ("ped", "CLIMB_Stand") )),
-			], jumping ), builder.Constant( true ) );
+		var moving = Switch( jumping, 0.2f,
+			(ClipNode( ("ped", FallAnim), true ), falling),
+			(gunMove, aiming) );
 
-		var standing = builder.Selector()
-			.Add( ClipNode( ("ped", FallAnim), true ), falling )
-			.Add( gunMove, aiming )
-			.Add( legs, builder.Constant( true ) );
-
-		// The arms: the weapon's own fire animation (held at its aim while not firing) and its reload.
-		var arms = builder.IdBasedSelector( gun, GunAnims.Select( g =>
+		// The arms: the weapon's own fire animation (held at its aim while not firing, swung once for melee) and its reload.
+		var upper = builder.BoneMaskSwitch( aiming, builder.BoneMask( UpperBody ), builder.BoneMask( 0f ), new() { SwitchDynamically = true, BlendTime = 0.15f } );
+		var armsLayer = new GraphBuilder.LayerSettings { BoneMask = upper, Weight = builder.Constant( 1f ) };
+		var arms = LayerIdSwitch( armsLayer, gun, builder.ReferencePose(), 0.1f, GunAnims.Select( g =>
 		{
 			var fire = Clip.Load( GtaSaMount.ResourcePath( GtaSaMount.ClipPath( model, g.Value.Fire.Ifp, g.Value.Fire.Anim ), ".anim" ) );
 			var aim = builder.Pose( fire, new GraphBuilder.PoseSettings { FixedTime = AimTime } );
-			var options = builder.Selector();
-			if ( g.Value.Reload is { } reload ) options.Add( Once( reload ), reloading );
-			options.Add( builder.Clip( fire, new() { Looping = true, SampleRootMotion = false } ), firing );
-			options.Add( aim, builder.Constant( true ) );
-			return (g.Key, (GraphBuilder.Node)options);
-		} ), standing );
+			var shooting = builder.Clip( fire, new() { Looping = true, SampleRootMotion = false } );
+			var options = g.Value.Reload is { } reload
+				? Switch( aim, 0.1f, (Once( reload ), reloading), (shooting, firing) )
+				: Switch( aim, 0.1f, (shooting, firing) );
+			return (g.Key, options);
+		} ).ToArray() );
 
-		var upper = builder.BoneMaskSwitch( aiming, builder.BoneMask( UpperBody ), builder.BoneMask( 0f ), new() { SwitchDynamically = true, BlendTime = 0.15f } );
-		var layered = builder.Layers( standing ).AddLayer( arms, new GraphBuilder.LayerSettings { BoneMask = upper, Weight = builder.Constant( 1f ) } );
-		return builder.Create( layered, Path );
+		var layered = builder.Layers( moving ).AddLayer( arms, armsLayer );
+
+		// Whole-body states first: nothing layers over dying, sitting, swimming or climbing.
+		var swim = Switch( builder.BlendSpace( speed ).Add( 0, ClipNode( Tread, true ) ).Add( 110, ClipNode( Breast, true ) ).Add( 260, ClipNode( Crawl, true ) ), 0.3f,
+			(ClipNode( Under, true ), underwater) );
+		var climbs = IdSwitch( climb, ClipNode( ("ped", "CLIMB_Stand"), false ), 0.1f,
+			("jump", Once( ("ped", "CLIMB_jump") )),
+			("pull", Once( ("ped", "CLIMB_Pull") )),
+			("stand", Once( ("ped", "CLIMB_Stand") )) );
+		var root = Switch( layered, 0.2f,
+			(ClipNode( ("ped", DeathAnim), false ), dying),
+			(ClipNode( ("ped", SitAnim), true ), seated),
+			(swim, swimming),
+			(climbs, climbing) );
+		return builder.Create( root, Path );
 	}
 }
 

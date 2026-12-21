@@ -101,6 +101,17 @@ public sealed class GtaHud : Component
 		DrawRadar( hud, assets, camera, s, screen );
 		DrawNames( hud, assets, screen, s );
 		DrawMessage( hud, assets, screen, s );
+		DrawCrosshair( hud, assets, screen, s );
+	}
+
+	/// <summary>The game's crosshair while you aim a gun in third person (sandbox's drops out over the shoulder).</summary>
+	void DrawCrosshair( Sandbox.Rendering.HudPainter hud, GtaHudAssets a, Vector2 screen, float s )
+	{
+		if ( a.Crosshair is null ) return;
+		var body = Scene.GetAllComponents<GtaPlayerBody>().FirstOrDefault( b => b.AimingGun );
+		if ( body is null || !body.Controller.ThirdPerson ) return;
+		var size = 26 * s;
+		hud.DrawTexture( a.Crosshair, new Rect( screen / 2 - size / 2, new Vector2( size ) ) );
 	}
 
 	void DrawMessage( Sandbox.Rendering.HudPainter hud, GtaHudAssets a, Vector2 screen, float s )

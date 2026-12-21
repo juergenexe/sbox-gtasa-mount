@@ -212,7 +212,7 @@ public sealed class GtaPed : BaseNpc
 		attacker = null;
 
 		if ( Senses?.Disturbance is { } heard ) Scare( heard.Source, 0.8f );
-		if ( PlayerAimingAtMe() is { } aimer ) Scare( aimer, 0.6f );
+		// A gun in hand (even pointed) doesn't scare anyone; shots and getting hurt do.
 
 		// Walking the game's footpaths: the walker does the moving (and the running away), along the paths.
 		// Sandbox's own wander and flee would take the ped across roads and fields on the navmesh instead.
@@ -255,13 +255,13 @@ public sealed class GtaPed : BaseNpc
 		return walker.IsValid() ? GetSchedule<IdleSchedule>() : GetSchedule<WanderSchedule>();
 	}
 
-	/// <summary>A gunshot, a gun pointed at them or a shove only changes what the ped does if it stops what it's doing.</summary>
+	/// <summary>A gunshot or a shove only changes what the ped does if it stops what it's doing.</summary>
 	void CheckForThreats()
 	{
 		if ( !Networking.IsHost || IsSeated || sinceChecked < 0.25f ) return;
 		sinceChecked = 0;
 
-		var threatened = Senses?.Disturbance is not null || PlayerAimingAtMe() is not null;
+		var threatened = Senses?.Disturbance is not null;
 		var pushed = Senses?.GetPushingPlayer().IsValid() ?? false;
 		if ( (threatened && !fleeing) || (pushed && !fleeing) ) EndCurrentSchedule();
 	}
