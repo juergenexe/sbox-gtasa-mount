@@ -32,14 +32,12 @@ public sealed class GtaPlayers : Component
 	}
 }
 
-public sealed class GtaPlayerBody : Component, Component.IDamageable.IEvents
+public sealed partial class GtaPlayerBody : Component, Component.IDamageable.IEvents
 {
 	/// <summary>The ped you play as on San Andreas maps (any ped's model name; cj for CJ). Others see it too.</summary>
 	[ConVar( "gtasa_skin", Saved = true, Help = "Play as any San Andreas ped on its maps, e.g. gtasa_skin fam1. gtasa_skin cj for CJ." )]
 	public static string LocalSkin { get; set; } = GtaSaMount.PlayerModel;
 
-	/// <summary>How far behind the player the third person camera sits (inches), roughly the game's on-foot camera.</summary>
-	const float CameraDistance = 150;
 
 	[Property] public PlayerController Controller { get; set; }
 
@@ -85,10 +83,13 @@ public sealed class GtaPlayerBody : Component, Component.IDamageable.IEvents
 		}
 
 		Skin = ped;
+		ReleaseWeapons();
 		body.Model = model;
+		body.CreateBoneObjects = true;
 		footLift = PedPrefabLoader.FootLift( model );
 		body.LocalPosition = Vector3.Up * footLift;
-		body.Animation.Graph = Graph.Load( GtaSaMount.ResourcePath( GtaSaMount.GraphPath( ped ), ".ag" ) );
+		body.Animation.Graph = Graph.Load( GtaSaMount.ResourcePath( GtaSaMount.PlayerGraphPath( ped ), ".ag" ) );
+		MatchSpeeds();
 	}
 
 	/// <summary>How far below the surface CJ's feet hang while he swims on top: head and shoulders out, like the game.</summary>
@@ -96,6 +97,7 @@ public sealed class GtaPlayerBody : Component, Component.IDamageable.IEvents
 
 	protected override void OnFixedUpdate()
 	{
+		if ( Controller.IsValid() && !Controller.IsProxy && UpdateClimb() ) return;
 		// Afloat at the surface unless diving (crouch): s&box's swimming leaves you wherever you stopped.
 		if ( !Controller.IsValid() || Controller.IsProxy || !Controller.IsSwimming || Input.Down( "duck" ) ) return;
 		if ( GtaWater.SurfaceAt( Scene, WorldPosition ) is not { } surface || Controller.Body is not { } rb ) return;
@@ -129,6 +131,7 @@ public sealed class GtaPlayerBody : Component, Component.IDamageable.IEvents
 			}
 
 			UseGtaCamera();
+			TryClimb();
 		}
 
 		// Measured from movement, so it works the same for everyone else's player as for our own.
@@ -146,7 +149,9 @@ public sealed class GtaPlayerBody : Component, Component.IDamageable.IEvents
 		var driving = seat.IsValid() && seat.GetOccupant() == Controller;
 		var swimming = !driving && Controller.IsSwimming;
 		var underwater = swimming && GtaWater.SurfaceAt( Scene, WorldPosition ) is { } surface && WorldPosition.z < surface - FloatDepth * GtaConvert.Scale - 30;
-		var falling = !driving && !swimming && !Controller.IsOnGround && velocity.z < -120;
+		var airborne = !driving && !swimming && !Climbing && !Controller.IsOnGround;
+		var falling = airborne && sinceGrounded > 0.9f && velocity.z < -300;
+		UpdateJump( airborne );
 
 		if ( driving && seat.SeatPosition.IsValid() )
 		{
@@ -156,9 +161,10 @@ public sealed class GtaPlayerBody : Component, Component.IDamageable.IEvents
 		else
 		{
 			body.LocalPosition = Vector3.Up * footLift;
-			var yaw = Controller.Renderer.IsValid() ? Controller.Renderer.WorldRotation.Yaw() : Controller.EyeAngles.yaw;
-			body.WorldRotation = Rotation.FromYaw( yaw );
+			body.WorldRotation = Rotation.FromYaw( Facing( local, swimming ) );
 		}
+
+		HoldWeapons();
 
 		if ( body.Animation.IsValid )
 		{
@@ -167,6 +173,7 @@ public sealed class GtaPlayerBody : Component, Component.IDamageable.IEvents
 			body.Animation.Parameters.Set( PedGraphLoader.Falling, falling );
 			body.Animation.Parameters.Set( PedGraphLoader.Swimming, swimming );
 			body.Animation.Parameters.Set( PedGraphLoader.Underwater, underwater );
+			SetMotionParameters( driving || swimming );
 		}
 
 		// Our own body only shows in third person; in first person it still casts its shadow.
@@ -260,6 +267,8 @@ public sealed class GtaPlayerBody : Component, Component.IDamageable.IEvents
 	{
 		foreach ( var r in Citizen() ) r.SceneObject?.RenderingEnabled = true;
 		if ( originalCameraOffset is { } offset && Controller.IsValid() ) Controller.CameraOffset = offset;
+		RestoreController();
+		ReleaseWeapons();
 	}
 
 	/// <summary>Sandbox's citizen and the clothes bone-merged onto it, but not what it's holding.</summary>
@@ -273,12 +282,6 @@ public sealed class GtaPlayerBody : Component, Component.IDamageable.IEvents
 			if ( r != citizen && r.BoneMergeTarget == citizen ) yield return r;
 	}
 
-	/// <summary>The third person camera pulled back to about where the game keeps it on foot.</summary>
-	void UseGtaCamera()
-	{
-		originalCameraOffset ??= Controller.CameraOffset;
-		Controller.CameraOffset = originalCameraOffset.Value.WithX( MathF.Max( originalCameraOffset.Value.x, CameraDistance ) );
-	}
 
 	[Rpc.Broadcast]
 	static void ShareSkin( Guid player, string ped )

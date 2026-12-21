@@ -192,6 +192,18 @@ internal sealed class PedSkeletonLoader( string model ) : ResourceLoader<GtaSaMo
 		foreach ( var bone in rig.Bones )
 			builder.AddBone( bone.Name, GtaConvert.Transform( bone.LocalPosition, bone.LocalRotation ), bone.Parent < 0 ? null : rig.Bones[bone.Parent].Name );
 
+		// The upper body (chest up, arms, head), for aiming, shooting and reloading over whatever the legs do.
+		var upper = new Dictionary<string, float>();
+		for ( var i = 0; i < rig.Bones.Count; i++ )
+		{
+			for ( var b = i; b >= 0; b = rig.Bones[b].Parent )
+			{
+				if ( rig.Bones[b].Name == "spine_upper" ) { upper[rig.Bones[i].Name] = 1; break; }
+				if ( rig.Bones[b].Name == "spine" && b == i ) { upper[rig.Bones[i].Name] = 0.5f; break; }
+			}
+		}
+		builder.AddBoneMask( PedGraphLoader.UpperBody, upper, 0 );
+
 		return builder.Create( Path );
 	}
 }
@@ -222,8 +234,46 @@ internal sealed class PedClipLoader( string model, string ifp, string anim, bool
 /// The NPC animation graph for one ped: idle / walk / run / sprint blended by speed using the ped's own
 /// walk style from animgrp.dat, plus a death animation.
 /// </summary>
-internal sealed class PedGraphLoader( string model ) : ResourceLoader<GtaSaMount>
+internal sealed class PedGraphLoader( string model, bool player = false ) : ResourceLoader<GtaSaMount>
 {
+	public const string UpperBody = "upper_body";
+
+	/// <summary>The player's extra parameters: jumping and climbing, what's in hand, aiming, firing, reloading.</summary>
+	public const string Jump = "jump", Climb = "climb", Hold = "hold", Gun = "gun", Aiming = "aiming", Firing = "firing", Reloading = "reloading", MoveX = "move_x", MoveY = "move_y";
+	public static readonly string[] JumpStages = ["none", "launch", "glide", "land"];
+	public static readonly string[] ClimbStages = ["none", "jump", "pull", "stand"];
+	public static readonly string[] Holds = ["none", "onehand", "twohand"];
+
+	/// <summary>Per weapon animation group (weapon.dat): its fire and reload clips.</summary>
+	public static readonly Dictionary<string, ((string Ifp, string Anim) Fire, (string Ifp, string Anim)? Reload)> GunAnims = new()
+	{
+		["colt45"] = (("colt45", "colt45_fire"), ("colt45", "colt45_reload")),
+		["python"] = (("python", "python_fire"), ("python", "python_reload")),
+		["silenced"] = (("silenced", "Silence_fire"), ("silenced", "Silence_reload")),
+		["shotgun"] = (("shotgun", "shotgun_fire"), null),
+		["sawnoff"] = (("colt45", "colt45_fire"), ("colt45", "sawnoff_reload")),
+		["buddy"] = (("buddy", "buddy_fire"), ("buddy", "buddy_reload")),
+		["uzi"] = (("uzi", "UZI_fire"), ("uzi", "UZI_reload")),
+		["rifle"] = (("rifle", "RIFLE_fire"), ("rifle", "RIFLE_load")),
+		["sniper"] = (("sniper", "WEAPON_sniper"), null),
+		["flame"] = (("flame", "FLAME_fire"), null),
+		["fists"] = (("ped", "FightA_1"), null),
+		["bat"] = (("baseball", "Bat_1"), null),
+		["knife"] = (("knife", "knife_1"), null),
+		["chainsaw"] = (("chainsaw", "CSAW_1"), null),
+	};
+
+	public static readonly (string Ifp, string Anim)[] PlayerAnims =
+	[
+		("ped", "JUMP_launch"), ("ped", "JUMP_glide"), ("ped", "JUMP_land"),
+		("ped", "CLIMB_jump"), ("ped", "CLIMB_Pull"), ("ped", "CLIMB_Stand"),
+		("ped", "IDLE_armed"), ("ped", "WALK_armed"), ("ped", "run_armed"), ("ped", "run_1armed"),
+		("ped", "Gun_stand"), ("ped", "GunMove_FWD"), ("ped", "GunMove_BWD"), ("ped", "GunMove_L"), ("ped", "GunMove_R"),
+	];
+
+	public static IEnumerable<(string Ifp, string Anim)> AllPlayerAnims =>
+		PlayerAnims.Concat( SwimAnims ).Concat( GunAnims.Values.Select( g => g.Fire ) ).Concat( GunAnims.Values.Where( g => g.Reload is not null ).Select( g => g.Reload.Value ) ).Distinct();
+
 	public const string Speed = "speed";
 	public const string Dying = "dying";
 	public const string Seated = "seated";
@@ -232,6 +282,8 @@ internal sealed class PedGraphLoader( string model ) : ResourceLoader<GtaSaMount
 	public const string SitAnim = "CAR_sit";
 	public const string DeathAnim = "KO_shot_front";
 	public const float DeathSeconds = 1.6f;
+	/// <summary>Where in a fire animation the arms are up and aimed, before the recoil.</summary>
+	public const float AimTime = 0.12f;
 
 	/// <summary>The player swims: treading water, breaststroke, front crawl, and under the surface.</summary>
 	public const string Swimming = "swimming", Underwater = "underwater";
@@ -255,9 +307,17 @@ internal sealed class PedGraphLoader( string model ) : ResourceLoader<GtaSaMount
 		var seated = builder.BoolParameter( Seated );
 		var falling = builder.BoolParameter( Falling );
 		// Every parameter goes in before the first node, or the builder refuses the whole graph (and CJ had none).
-		var player = model == GtaSaMount.PlayerModel;
 		var swimming = player ? builder.BoolParameter( Swimming ) : default;
 		var underwater = player ? builder.BoolParameter( Underwater ) : default;
+		var jump = player ? builder.IdParameter( Jump, JumpStages ) : default;
+		var climb = player ? builder.IdParameter( Climb, ClimbStages ) : default;
+		var hold = player ? builder.IdParameter( Hold, Holds ) : default;
+		var gun = player ? builder.IdParameter( Gun, ["none", .. GunAnims.Keys] ) : default;
+		var aiming = player ? builder.BoolParameter( Aiming ) : default;
+		var firing = player ? builder.BoolParameter( Firing ) : default;
+		var reloading = player ? builder.BoolParameter( Reloading ) : default;
+		var moveX = player ? builder.FloatParameter( MoveX ) : default;
+		var moveY = player ? builder.FloatParameter( MoveY ) : default;
 
 		var locomotion = builder.BlendSpace( speed )
 			.Add( 0, ClipNode( moves.Idle, true ) )
@@ -265,24 +325,76 @@ internal sealed class PedGraphLoader( string model ) : ResourceLoader<GtaSaMount
 			.Add( moves.RunSpeed, ClipNode( moves.Run, true ) )
 			.Add( moves.SprintSpeed, ClipNode( moves.Sprint, true ) );
 
-		var selector = builder.Selector()
-			.Add( ClipNode( ("ped", DeathAnim), false ), dying )
-			.Add( ClipNode( ("ped", SitAnim), true ), seated );
-
-		if ( player )
+		if ( !player )
 		{
-			var swim = builder.BlendSpace( speed )
-				.Add( 0, ClipNode( Tread, true ) )
-				.Add( 110, ClipNode( Breast, true ) )
-				.Add( 260, ClipNode( Crawl, true ) );
-			selector.Add( builder.Selector()
-				.Add( ClipNode( Under, true ), underwater )
-				.Add( swim, builder.Constant( true ) ), swimming );
+			return builder.Create( builder.Selector()
+				.Add( ClipNode( ("ped", DeathAnim), false ), dying )
+				.Add( ClipNode( ("ped", SitAnim), true ), seated )
+				.Add( ClipNode( ("ped", FallAnim), true ), falling )
+				.Add( locomotion, builder.Constant( true ) ), Path );
 		}
 
-		return builder.Create( selector
+		GraphBuilder.Node Once( (string, string) a ) => ClipNode( a, false );
+
+		// Carrying: rifles and shotguns held across the body, pistols at the side.
+		var armed = builder.BlendSpace( speed )
+			.Add( 0, ClipNode( ("ped", "IDLE_armed"), true ) )
+			.Add( moves.WalkSpeed, ClipNode( ("ped", "WALK_armed"), true ) )
+			.Add( moves.RunSpeed, ClipNode( ("ped", "run_armed"), true ) )
+			.Add( moves.SprintSpeed, ClipNode( moves.Sprint, true ) );
+		var oneHand = builder.BlendSpace( speed )
+			.Add( 0, ClipNode( moves.Idle, true ) )
+			.Add( moves.WalkSpeed, ClipNode( moves.Walk, true ) )
+			.Add( moves.RunSpeed, ClipNode( ("ped", "run_1armed"), true ) )
+			.Add( moves.SprintSpeed, ClipNode( moves.Sprint, true ) );
+		var carrying = builder.IdBasedSelector( hold, [("twohand", armed), ("onehand", oneHand)], locomotion );
+
+		// Aiming: the legs strafe (the game's gun walk) while the body keeps facing the target.
+		var gunMove = builder.BlendSpace2D( moveX, moveY )
+			.Add( Vector2.Zero, ClipNode( ("ped", "Gun_stand"), true ) )
+			.Add( new Vector2( 90, 0 ), ClipNode( ("ped", "GunMove_FWD"), true ) )
+			.Add( new Vector2( -90, 0 ), ClipNode( ("ped", "GunMove_BWD"), true ) )
+			.Add( new Vector2( 0, -90 ), ClipNode( ("ped", "GunMove_L"), true ) )
+			.Add( new Vector2( 0, 90 ), ClipNode( ("ped", "GunMove_R"), true ) );
+
+		var jumping = builder.IdBasedSelector( jump, [
+			("launch", Once( ("ped", "JUMP_launch") )),
+			("glide", ClipNode( ("ped", "JUMP_glide"), true )),
+			("land", Once( ("ped", "JUMP_land") )),
+		], carrying );
+
+		var legs = builder.Selector()
+			.Add( ClipNode( ("ped", DeathAnim), false ), dying )
+			.Add( ClipNode( ("ped", SitAnim), true ), seated )
+			.Add( builder.Selector()
+				.Add( ClipNode( Under, true ), underwater )
+				.Add( builder.BlendSpace( speed ).Add( 0, ClipNode( Tread, true ) ).Add( 110, ClipNode( Breast, true ) ).Add( 260, ClipNode( Crawl, true ) ), builder.Constant( true ) ), swimming )
+			.Add( builder.IdBasedSelector( climb, [
+				("jump", Once( ("ped", "CLIMB_jump") )),
+				("pull", Once( ("ped", "CLIMB_Pull") )),
+				("stand", Once( ("ped", "CLIMB_Stand") )),
+			], jumping ), builder.Constant( true ) );
+
+		var standing = builder.Selector()
 			.Add( ClipNode( ("ped", FallAnim), true ), falling )
-			.Add( locomotion, builder.Constant( true ) ), Path );
+			.Add( gunMove, aiming )
+			.Add( legs, builder.Constant( true ) );
+
+		// The arms: the weapon's own fire animation (held at its aim while not firing) and its reload.
+		var arms = builder.IdBasedSelector( gun, GunAnims.Select( g =>
+		{
+			var fire = Clip.Load( GtaSaMount.ResourcePath( GtaSaMount.ClipPath( model, g.Value.Fire.Ifp, g.Value.Fire.Anim ), ".anim" ) );
+			var aim = builder.Pose( fire, new GraphBuilder.PoseSettings { FixedTime = AimTime } );
+			var options = builder.Selector();
+			if ( g.Value.Reload is { } reload ) options.Add( Once( reload ), reloading );
+			options.Add( builder.Clip( fire, new() { Looping = true, SampleRootMotion = false } ), firing );
+			options.Add( aim, builder.Constant( true ) );
+			return (g.Key, (GraphBuilder.Node)options);
+		} ), standing );
+
+		var upper = builder.BoneMaskSwitch( aiming, builder.BoneMask( UpperBody ), builder.BoneMask( 0f ), new() { SwitchDynamically = true, BlendTime = 0.15f } );
+		var layered = builder.Layers( standing ).AddLayer( arms, new GraphBuilder.LayerSettings { BoneMask = upper, Weight = builder.Constant( 1f ) } );
+		return builder.Create( layered, Path );
 	}
 }
 

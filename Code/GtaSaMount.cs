@@ -129,6 +129,7 @@ public sealed class GtaSaMount : BaseGameMount
 	public static string ResourcePath( string relative, string extension ) => $"mount://{MountIdent}/{relative}{extension}";
 	public static string SkeletonPath( string ped ) => $"peds/{ped.ToLowerInvariant()}/skeleton";
 	public static string GraphPath( string ped ) => $"peds/{ped.ToLowerInvariant()}/npc";
+	public static string PlayerGraphPath( string ped ) => $"peds/{ped.ToLowerInvariant()}/player";
 	public static string ClipPath( string ped, string ifp, string anim ) => $"peds/{ped}/anims/{ifp}/{anim}".ToLowerInvariant();
 	internal string SoundPath( SfxArchive.Sound s ) => $"sounds/{Sfx.Packages[s.Package].ToLowerInvariant()}/bank_{s.Bank:000}/{s.Index:00}";
 
@@ -479,7 +480,8 @@ public sealed class GtaSaMount : BaseGameMount
 		add( ResourceType.AnimationSkeleton, SkeletonPath( model ), new PedSkeletonLoader( model ) );
 
 		var clips = new List<(string, string)> { moves.Idle, moves.Walk, moves.Run, moves.Sprint, ("ped", PedGraphLoader.DeathAnim), ("ped", PedGraphLoader.SitAnim), ("ped", PedGraphLoader.FallAnim) };
-		if ( model == PlayerModel ) clips.AddRange( PedGraphLoader.SwimAnims );
+		// Anyone can be played as (gtasa_skin), so every ped has the player's clips and graph too; they only load when used.
+		clips.AddRange( PedGraphLoader.AllPlayerAnims );
 		foreach ( var (ifp, anim) in clips )
 		{
 			var loop = anim != PedGraphLoader.DeathAnim;
@@ -487,6 +489,7 @@ public sealed class GtaSaMount : BaseGameMount
 		}
 
 		add( ResourceType.AnimationGraph, GraphPath( model ), new PedGraphLoader( model ) );
+		add( ResourceType.AnimationGraph, PlayerGraphPath( model ), new PedGraphLoader( model, player: true ) );
 
 		var female = IsFemale( model, def );
 		var title = $"{model} ({def.PedType?.ToLowerInvariant() ?? "ped"})";
