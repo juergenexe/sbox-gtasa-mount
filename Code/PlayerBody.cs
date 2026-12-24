@@ -10,6 +10,8 @@ namespace GtaSa;
 public sealed class GtaPlayers : Component
 {
 	TimeUntil nextScan;
+	bool sharedOwn;
+	TimeSince sinceShared = 10;
 
 	protected override void OnUpdate()
 	{
@@ -18,11 +20,41 @@ public sealed class GtaPlayers : Component
 
 		foreach ( var controller in Scene.GetAllComponents<PlayerController>() )
 		{
-			if ( controller.GetComponentInChildren<GtaPlayerBody>( true ) is not null ) continue;
+			var existing = controller.GetComponentInChildren<GtaPlayerBody>( true );
 
+			// Playing as yourself: no ped over the top, Sandbox's own body and animations as everywhere else.
+			if ( OwnBody( controller ) )
+			{
+				existing?.GameObject.Destroy();
+				continue;
+			}
+
+			if ( existing is not null ) continue;
 			var go = new GameObject( controller.GameObject, true, "gta body" ) { NetworkMode = NetworkMode.Never };
 			go.AddComponent<GtaPlayerBody>().Controller = controller;
 		}
+
+		// Tell everyone (and anyone who joined since) whether we play as a ped or as ourselves.
+		if ( Scene.GetAllComponents<PlayerController>().FirstOrDefault( c => !c.IsProxy ) is { } local
+			&& (GtaPlayerBody.PlaysAsSelf != sharedOwn || sinceShared > 5) )
+		{
+			sharedOwn = GtaPlayerBody.PlaysAsSelf;
+			sinceShared = 0;
+			ShareOwnBody( local.GameObject.Id, sharedOwn );
+		}
+	}
+
+	/// <summary>Players who play as their own Sandbox body rather than a San Andreas ped.</summary>
+	static readonly HashSet<Guid> ownBodies = new();
+
+	static bool OwnBody( PlayerController controller ) =>
+		controller.IsProxy ? ownBodies.Contains( controller.GameObject.Id ) : GtaPlayerBody.PlaysAsSelf;
+
+	[Rpc.Broadcast]
+	static void ShareOwnBody( Guid player, bool own )
+	{
+		if ( own ) ownBodies.Add( player );
+		else ownBodies.Remove( player );
 	}
 
 	protected override void OnDisabled()
@@ -35,8 +67,15 @@ public sealed class GtaPlayers : Component
 public sealed partial class GtaPlayerBody : Component, Component.IDamageable.IEvents
 {
 	/// <summary>The ped you play as on San Andreas maps (any ped's model name; cj for CJ). Others see it too.</summary>
-	[ConVar( "gtasa_skin", Saved = true, Help = "Play as any San Andreas ped on its maps, e.g. gtasa_skin fam1. gtasa_skin cj for CJ." )]
+	[ConVar( "gtasa_skin", Saved = true, Help = "Play as any San Andreas ped on its maps, e.g. gtasa_skin fam1. gtasa_skin cj for CJ, gtasa_skin own for your own Sandbox body." )]
 	public static string LocalSkin { get; set; } = GtaSaMount.PlayerModel;
+
+	/// <summary>Off: play San Andreas maps as your own Sandbox body (your avatar and its animations) instead of CJ or another ped.</summary>
+	[ConVar( "gtasa_cj", Saved = true, Help = "1 (default): play San Andreas maps as CJ (or the ped in gtasa_skin). 0: play as your own Sandbox body." )]
+	public static bool UsePed { get; set; } = true;
+
+	/// <summary>Whether the local player plays as their own Sandbox body: gtasa_cj 0, or gtasa_skin own.</summary>
+	public static bool PlaysAsSelf => !UsePed || LocalSkin?.Trim().ToLowerInvariant() is "own" or "self" or "sandbox" or "none";
 
 
 	[Property] public PlayerController Controller { get; set; }
