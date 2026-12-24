@@ -88,7 +88,11 @@ public sealed class GtaCraft : Component, Component.ICollisionListener
 		if ( !driven ) { Throttle = 0; Steer = 0; Lift = 0; }
 
 		// The engine winds up when someone's at the controls and down when they leave.
-		Engine = Engine.LerpTo( driven ? (Flies ? 0.6f + 0.4f * MathF.Max( MathF.Abs( Lift ), MathF.Abs( Throttle ) ) : MathF.Abs( Throttle )) : 0, Time.Delta * (Flies ? 0.6f : 3) );
+		// (A helicopter's rotor spins up to full and stays there while someone's at the controls; a plane's
+		// engine follows its throttle, in Fly.)
+		if ( Kind == Kinds.Heli ) Engine = Engine.LerpTo( driven ? 1 : 0, Time.Delta * 0.8f );
+		else if ( Kind != Kinds.Plane ) Engine = Engine.LerpTo( driven ? MathF.Abs( Throttle ) : 0, Time.Delta * 3 );
+		else if ( !driven ) Engine = Engine.LerpTo( 0, Time.Delta * 0.6f );
 
 		var dt = Time.Delta;
 		var mass = physics.Mass;
@@ -265,7 +269,8 @@ public sealed class GtaCraft : Component, Component.ICollisionListener
 		speed = waterSpeed;
 
 		// The rudder turns it, more the faster it goes (and backwards when reversing).
-		var yawRate = -Steer * 1.6f * Math.Clamp( speed / 400, -1f, 1f );
+		// A (positive steer) turns left, as the cars do.
+		var yawRate = Steer * 1.6f * Math.Clamp( speed / 400, -1f, 1f );
 		body.AngularVelocity = body.AngularVelocity.WithZ( body.AngularVelocity.z.LerpTo( yawRate, dt * 3 ) );
 
 		// The bow rises at speed, and the hull settles level otherwise.
@@ -285,60 +290,75 @@ public sealed class GtaCraft : Component, Component.ICollisionListener
 	{
 		if ( Engine < 0.05f ) return;
 
-		// Lift along the rotor's axis: holds it up at a hover, more to climb, less to come down.
+		// Lift along the rotor's axis holds it up; Space climbs and Ctrl comes down at a steady rate (9 m/s up,
+		// 5 m/s down), so a landing is a landing and not a drop.
 		var power = Engine.Clamp( 0, 1 );
-		var collective = 1 + Lift * 0.7f;
-		var lift = WorldRotation.Up * mass * gravity * collective * power;
-		body.ApplyForce( lift );
+		var velocity = body.Velocity;
+		var climb = (Lift > 0 ? Lift * 9 : Lift * 5) * GtaConvert.Scale;
+		body.ApplyForce( WorldRotation.Up * mass * gravity * power );
+		body.ApplyForce( Vector3.Up * (climb - velocity.z) * mass * 2f * power );
 
 		// Air resistance, so it drifts to a stop rather than sliding forever.
-		var velocity = body.Velocity;
-		body.ApplyForce( -velocity * mass * 0.4f * power );
-		if ( MathF.Abs( Lift ) < 0.1f ) body.ApplyForce( Vector3.Up * -velocity.z * mass * 1.5f * power );
+		body.ApplyForce( -velocity.WithZ( 0 ) * mass * 0.25f * power );
 
-		// Tip forward (W) or back (S) to fly that way, and turn with A/D, banking a little.
+		// Tip forward (W) or back (S) to fly that way; A and D turn it left and right, banking a little.
 		var heading = WorldRotation.Angles();
-		var yawRate = -Steer * 70;
-		var target = Rotation.From( Throttle * 22, heading.yaw + yawRate * dt * 4, -Steer * 12 );
-		Steady( target, 3 * power, dt );
+		var target = Rotation.From( Throttle * 30, heading.yaw, -Steer * 15 );
+		Steady( target, 5 * power, dt );
+		body.AngularVelocity = body.AngularVelocity.WithZ( body.AngularVelocity.z.LerpTo( Steer * 1.3f * power, dt * 5 ) );
 	}
 
 	void Fly( float mass, float gravity, float dt, int grounded )
 	{
-		var forward = WorldRotation.Forward;
+		var rotation = WorldRotation;
+		var forward = rotation.Forward;
+		var up = rotation.Up;
+		var right = rotation.Right;
 		var velocity = body.Velocity;
 		var airspeed = Vector3.Dot( velocity, forward );
 
-		// Thrust from the throttle (it holds what it's given: W more, S less), and drag that grows with speed.
-		power = (power + Throttle * dt * 0.6f).Clamp( 0, 1 );
-		Engine = MathF.Max( Engine, power );
+		// W opens the throttle and S closes it (it stays where you leave it); on the ground S also brakes.
+		power = (power + Throttle * dt * (Throttle > 0 ? 0.5f : 0.8f)).Clamp( 0, 1 );
+		Engine = MathF.Max( Engine.LerpTo( power, dt ), power * 0.9f );
 		body.ApplyForce( forward * power * Acceleration * mass );
-		// Sized so full throttle levels off at the plane's top speed.
+		// Drag sized so full throttle levels off at the plane's top speed.
 		body.ApplyForce( -velocity * mass * Acceleration / MathF.Max( MaxSpeed, 1 ) );
+		if ( grounded > 0 && Throttle < -0.1f ) body.ApplyForce( -forward * MathF.Sign( airspeed ) * MathF.Min( MathF.Abs( airspeed ) * 2, 600 ) * mass );
 
-		// The wings lift with speed squared: by take-off speed they carry the whole weight.
-		var takeOff = MaxSpeed * 0.45f;
-		var liftFraction = MathF.Max( 0, airspeed / takeOff );
-		// Level flight at speed holds height (a little more, so it doesn't sink); climbing is the pilot's job.
-		var lift = MathF.Min( liftFraction * liftFraction, 1.1f ) * mass * gravity;
-		body.ApplyForce( WorldRotation.Up * lift );
+		// How well the wings fly: nothing at a standstill, fully from take-off speed.
+		var takeOff = MaxSpeed * 0.4f;
+		var flying = (airspeed / takeOff).Clamp( 0, 1.3f );
+		var authority = MathF.Min( 1, flying );
 
-		// The air pushes it the way it points: sideways slip turns into forward speed.
-		var right = WorldRotation.Right;
-		body.ApplyForce( -right * Vector3.Dot( velocity, right ) * mass * 1.2f * MathF.Min( 1, liftFraction ) );
+		// Lift holds the weight once it's fast enough (below that it sinks and the nose drops: a stall).
+		body.ApplyForce( up * MathF.Min( flying * flying, 1.05f ) * mass * gravity );
 
-		// Controls work by airflow: nothing at a standstill, full at speed.
-		var authority = MathF.Min( 1, liftFraction );
-		var local = WorldRotation.Inverse * body.AngularVelocity;
-		var pitchRate = -Lift * 1.2f * authority;
-		var rollRate = Steer * 2f * authority;
-		// Banked, it turns; level, it settles.
-		var bank = WorldRotation.Angles().roll;
-		var yawRate = -bank / 45 * 0.6f * authority;
-		if ( grounded > 0 ) { rollRate = 0; yawRate = -Steer * 0.8f; pitchRate = MathF.Max( pitchRate, -0.1f ); }
+		// The air turns the motion to follow the nose: sideways and up-and-down slip become forward speed. This
+		// is what makes it fly where it points instead of sliding along like a brick.
+		var slipRight = Vector3.Dot( velocity, right );
+		var slipUp = Vector3.Dot( velocity, up );
+		var bite = 2.5f * authority;
+		body.ApplyForce( (-right * slipRight - up * slipUp) * mass * bite );
+		body.ApplyForce( forward * (MathF.Abs( slipRight ) + MathF.Abs( slipUp )) * mass * bite * 0.6f );
+
+		// Controls work through the airflow. Space pulls the nose up, Ctrl pushes it down; A and D roll
+		// left and right. Banked, it turns that way.
+		var local = rotation.Inverse * body.AngularVelocity;
+		var pitchRate = -Lift * 0.8f * authority;
+		var rollRate = -Steer * 2.2f * authority;
+		var bank = rotation.Angles().roll;
+		var yawRate = -bank / 45 * 0.7f * authority;
+
+		// Hands off: it rolls back toward level and the nose settles, like the game's planes.
+		if ( MathF.Abs( Steer ) < 0.1f ) rollRate += -bank / 45 * 0.8f * authority;
+		if ( MathF.Abs( Lift ) < 0.1f ) pitchRate -= rotation.Angles().pitch / 45 * 0.5f * authority;
+		// Too slow to fly: the nose drops.
+		if ( grounded == 0 && flying < 0.6f ) pitchRate += (0.6f - flying) * 1.2f;
+
+		if ( grounded > 0 ) { rollRate = -bank / 20; yawRate = Steer * 0.8f * MathF.Min( 1, MathF.Abs( airspeed ) / 200 ); pitchRate = MathF.Max( pitchRate, -0.4f * authority ); }
 		var wanted = new Vector3( rollRate, pitchRate, yawRate );
-		local = Vector3.Lerp( local, wanted, MathF.Min( 1, dt * 4 ) );
-		body.AngularVelocity = WorldRotation * local;
+		local = Vector3.Lerp( local, wanted, MathF.Min( 1, dt * 5 ) );
+		body.AngularVelocity = rotation * local;
 	}
 
 	float power;
@@ -445,6 +465,7 @@ internal sealed class CraftPrefabLoader( string model, string title, ContentRef 
 				Set( camera, "Distance", MathF.Max( 200f, size * 1.1f ) );
 			}
 
+			go.AddComponent<GtaCraftDamage>();
 			var audio = go.AddComponent<GtaVehicleAudio>();
 			audio.MaxSpeed = craft.MaxSpeed;
 			VehicleSoundBanks.Configure( audio, Host.Sfx, model, handling?.Mass ?? 1000 );
@@ -508,4 +529,138 @@ internal sealed class CraftPrefabLoader( string model, string title, ContentRef 
 	}
 
 	protected override void Shutdown() => PrefabBuilder.Destroy( prefab );
+}
+
+/// <summary>
+/// Damage for bikes, boats and aircraft, the game's way: hits and crashes wear the health down, it smokes, then
+/// burns, then blows up. Aircraft are fragile: flying into the ground or a building wrecks them.
+/// </summary>
+public sealed class GtaCraftDamage : Component, Component.IDamageable, Component.ICollisionListener
+{
+	const float MaxHealth = 1000, SmokeBelow = 650, FireBelow = 250, BurnPerSecond = 22;
+
+	[Sync( SyncFlags.FromHost )] public float Health { get; private set; } = MaxHealth;
+	[Sync( SyncFlags.FromHost )] public bool Wrecked { get; private set; }
+
+	GtaCraft craft;
+	TimeSince sinceStart, sinceWrecked;
+	bool shownWreck;
+	GameObject smoke, fire;
+
+	protected override void OnStart()
+	{
+		craft = GetComponent<GtaCraft>();
+		sinceStart = 0;
+	}
+
+	bool Flies => craft.IsValid() && craft.Kind is GtaCraft.Kinds.Heli or GtaCraft.Kinds.Plane;
+
+	void IDamageable.OnDamage( in DamageInfo damage )
+	{
+		if ( IsProxy || Wrecked ) return;
+		var blast = damage.Tags.Has( "explosion" ) || damage.Tags.Has( "blast" );
+		Hurt( damage.Damage * (blast ? 10 : 2) );
+	}
+
+	void ICollisionListener.OnCollisionStart( Collision collision )
+	{
+		if ( IsProxy || Wrecked || sinceStart < 3 ) return;
+		if ( collision.Other.GameObject?.Tags.Has( "water" ) == true ) return;
+
+		var normal = collision.Contact.Normal;
+		var speed = MathF.Abs( collision.Contact.NormalSpeed ) / GtaConvert.Scale; // metres a second into the surface
+
+		if ( Flies )
+		{
+			// Touching down gently on the wheels is landing; anything harder, or not on the wheels, is a crash.
+			var level = WorldRotation.Up.z > 0.8f && MathF.Abs( normal.z ) > 0.7f;
+			var limit = level ? 6f : 3f;
+			if ( speed < limit ) return;
+			Hurt( (speed - limit) * (speed - limit) * (level ? 8 : 25) );
+			return;
+		}
+
+		// Bikes and boats: the road under them isn't a crash; walls and cars are.
+		if ( MathF.Abs( normal.z ) > 0.7f || speed < 7 ) return;
+		Hurt( (speed - 7) * (speed - 7) * 1.5f );
+	}
+
+	void Hurt( float amount )
+	{
+		if ( amount <= 0 ) return;
+		Health = MathF.Max( 0, Health - amount );
+	}
+
+	protected override void OnFixedUpdate()
+	{
+		if ( IsProxy || Wrecked ) return;
+		// A helicopter on its side or upside down has its rotor in the ground.
+		if ( craft.IsValid() && craft.Kind == GtaCraft.Kinds.Heli && WorldRotation.Up.z < 0.3f && sinceStart > 3 && Scene.Trace.Ray( WorldPosition, WorldPosition - Vector3.Up * 150 ).IgnoreGameObjectHierarchy( GameObject ).WithoutTags( "water", "trigger", "debris" ).Run().Hit )
+			Health = 0;
+		if ( Health < FireBelow ) Health = MathF.Max( 0, Health - BurnPerSecond * Time.Delta * (Flies ? 3 : 1) );
+		if ( Health <= 0 ) Explode();
+	}
+
+	void Explode()
+	{
+		Wrecked = true;
+		sinceWrecked = 0;
+
+		// Whoever's aboard comes off, then the blast does the rest.
+		if ( craft.IsValid() && craft.Seat.IsValid() && craft.Seat.GetOccupant() is { } rider )
+			craft.Seat.Eject( rider );
+
+		var blast = GameObject.Clone( "/prefabs/engine/explosion_med.prefab", new Transform( WorldPosition + Vector3.Up * 30 ) );
+		if ( blast.IsValid() && Networking.IsActive ) blast.NetworkSpawn();
+
+		if ( GetComponent<Rigidbody>() is { } body )
+			body.ApplyImpulse( Vector3.Up * body.Mass * 250 + Vector3.Random.WithZ( 0 ) * body.Mass * 60 );
+
+		if ( craft.IsValid() ) craft.Enabled = false;
+		if ( GetComponent<GtaVehicleAudio>() is { } audio ) audio.Enabled = false;
+		if ( craft?.Seat is { } seat ) seat.Enabled = false;
+	}
+
+	protected override void OnUpdate()
+	{
+		if ( Wrecked && !shownWreck )
+		{
+			shownWreck = true;
+			if ( GetComponent<ModelRenderer>() is { } renderer )
+			{
+				var materials = renderer.Materials;
+				for ( var i = 0; i < materials.Count; i++ )
+				{
+					if ( materials.GetOriginal( i ) is not { } material ) continue;
+					var burnt = material.CreateCopy();
+					burnt.Set( "g_vGtaTint", new Vector4( 0.055f, 0.05f, 0.045f, 1 ) );
+					burnt.Set( "g_flGtaRoughness", 1f );
+					materials.SetOverride( i, burnt );
+				}
+			}
+		}
+
+		var at = WorldPosition + Vector3.Up * 20;
+		smoke = Effect( smoke, Health < SmokeBelow && !Wrecked || Wrecked && sinceWrecked < 20, "particles/smoke.prefab", at, Health < FireBelow ? 0.9f : 0.5f );
+		fire = Effect( fire, Health < FireBelow && !Wrecked || Wrecked && sinceWrecked < 12, "particles/fire.prefab", at, 0.6f );
+	}
+
+	GameObject Effect( GameObject current, bool on, string prefab, Vector3 at, float scale )
+	{
+		if ( !on )
+		{
+			if ( current.IsValid() ) current.Destroy();
+			return null;
+		}
+		if ( !current.IsValid() )
+		{
+			current = GameObject.Clone( prefab, new Transform( at ) );
+			if ( !current.IsValid() ) return null;
+			current.NetworkMode = NetworkMode.Never;
+			current.SetParent( GameObject, true );
+			current.LocalScale = scale;
+		}
+		current.WorldPosition = at;
+		return current;
+	}
 }
