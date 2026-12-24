@@ -122,6 +122,8 @@ internal sealed class MapBuilder( GtaSaMount host, string resourcePath, string r
 		var root = new GameObject( true, name );
 		foreach ( var ((cx, cy, on, off), chunk) in _chunks )
 			CreateChunk( root, $"{name}_{cx}_{cy}_{on}_{off}", chunk );
+		foreach ( var (inst, def) in Loose ) GtaProps.Create( root, host, inst, def );
+		Loose.Clear();
 		_chunks.Clear();
 		_geometry.Clear();
 		return root;
@@ -148,9 +150,17 @@ internal sealed class MapBuilder( GtaSaMount host, string resourcePath, string r
 		return geometry;
 	}
 
+	/// <summary>Props that can be knocked over or broken: placed on their own (see GtaProps), not merged.</summary>
+	public readonly List<(IplInstance Inst, IdeFile.ModelDef Def)> Loose = new();
+
 	void AddInstance( (IplInstance Inst, IdeFile.ModelDef Def) placed )
 	{
 		var (inst, def) = placed;
+		if ( def.Time is null && host.Breakable( def.Model ) is not null )
+		{
+			Loose.Add( placed );
+			return;
+		}
 		// Objects shown only at some hours go in chunks of their own, which the time cycle switches on and off.
 		var hours = def.Time is { } t && t.On != t.Off ? t : (On: 0, Off: 0);
 		var key = ((int)MathF.Floor( inst.Position.X / ChunkSize ), (int)MathF.Floor( inst.Position.Y / ChunkSize ), hours.On, hours.Off);
@@ -405,6 +415,7 @@ internal sealed class MapBuilder( GtaSaMount host, string resourcePath, string r
 		new GameObject( root, true, "pickups" ).AddComponent<GtaPickups>();
 		new GameObject( root, true, "police" ).AddComponent<GtaWanted>();
 		new GameObject( root, true, "interiors" ).AddComponent<GtaInteriors>();
+		new GameObject( root, true, "props" ).AddComponent<GtaProps>().Region = region;
 
 		var clock = new GameObject( root, true, "time" ) { NetworkMode = NetworkMode.Object };
 		var cycle = clock.AddComponent<GtaTimeCycle>();

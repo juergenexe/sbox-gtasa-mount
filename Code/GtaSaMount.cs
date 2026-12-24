@@ -69,6 +69,36 @@ public sealed class GtaSaMount : BaseGameMount
 		? GxtFile.Parse( _fs.ReadAllBytes( path ).ToArray() )
 		: GxtFile.Parse( Array.Empty<byte>() );
 
+	/// <summary>A prop's physics from data/object.dat: what it weighs, how hard a knock tears it loose, what it does.</summary>
+	internal readonly record struct ObjectPhysics( float Mass, float Uproot, int DamageEffect, int Response );
+
+	Dictionary<string, ObjectPhysics> _objectData;
+
+	/// <summary>The physics of a prop that can be knocked over or broken, or null for a fixed one.</summary>
+	internal ObjectPhysics? Breakable( string model )
+	{
+		if ( _objectData is null )
+		{
+			_objectData = new( StringComparer.OrdinalIgnoreCase );
+			if ( _files.TryGetValue( "data/object.dat", out var path ) )
+			{
+				foreach ( var raw in ReadText( path ).Split( '\n' ) )
+				{
+					var line = raw.Split( ';' )[0].Trim();
+					if ( line.Length == 0 || line.StartsWith( '*' ) ) continue;
+					var t = line.Split( [',', ' ', '\t'], StringSplitOptions.RemoveEmptyEntries );
+					if ( t.Length < 10 ) continue;
+					static float F( string v ) => float.TryParse( v, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var f ) ? f : 0;
+					var mass = F( t[1] );
+					// The game's "won't move" values: walls and the like listed only for their collision effects.
+					if ( mass <= 0 || mass >= 99999 ) continue;
+					_objectData[t[0]] = new ObjectPhysics( mass, F( t[6] ), (int)F( t[8] ), (int)F( t[9] ) );
+				}
+			}
+		}
+		return _objectData.TryGetValue( model ?? "", out var info ) ? info : null;
+	}
+
 	/// <summary>The name of the area a GTA-space point is in (Ganton, Idlewood, ...): the smallest zone holding it.</summary>
 	internal string ZoneName( Vector3 gta )
 	{
