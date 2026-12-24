@@ -1,0 +1,326 @@
+$accent: #ffc43a;
+$green: #70d660;
+$text: #eef2fa;
+$muted: rgba( 220, 228, 245, 0.6 );
+$glass: rgba( 10, 12, 18, 0.72 );
+$line: rgba( 255, 255, 255, 0.1 );
+
+GtaMenu
+{
+	position: absolute;
+	left: 0;
+	top: 0;
+	right: 0;
+	bottom: 0;
+	font-family: Inter;
+	color: $text;
+	opacity: 0;
+	pointer-events: none;
+	transition: opacity 0.15s ease-out;
+	z-index: 9000;
+
+	&.open
+	{
+		opacity: 1;
+		pointer-events: all;
+
+		.frame { transform: scale( 1 ); }
+	}
+
+	.backdrop
+	{
+		position: absolute;
+		left: 0;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		background: linear-gradient( to bottom, rgba( 4, 6, 10, 0.78 ), rgba( 4, 6, 10, 0.92 ) );
+		backdrop-filter: blur( 14px );
+	}
+
+	.frame
+	{
+		position: absolute;
+		left: 4%;
+		right: 4%;
+		top: 5%;
+		bottom: 5%;
+		flex-direction: column;
+		transform: scale( 0.985 );
+		transition: transform 0.15s ease-out;
+	}
+
+	.topbar
+	{
+		flex-shrink: 0;
+		align-items: center;
+		height: 72px;
+		gap: 12px;
+		margin-bottom: 18px;
+	}
+
+	.tabs
+	{
+		gap: 6px;
+		padding: 6px;
+		border-radius: 14px;
+		background-color: $glass;
+		border: 1px solid $line;
+	}
+
+	.tab
+	{
+		padding: 10px 26px;
+		border-radius: 10px;
+		font-family: Poppins;
+		font-size: 22px;
+		font-weight: 700;
+		color: $muted;
+		cursor: pointer;
+		transition: all 0.1s ease-out;
+
+		&:hover { color: $text; background-color: rgba( 255, 255, 255, 0.06 ); }
+
+		&.active
+		{
+			color: #0b0d12;
+			background-color: $accent;
+		}
+	}
+
+	.spacer { flex-grow: 1; }
+
+	.status
+	{
+		gap: 22px;
+		align-items: center;
+		padding: 0 22px;
+		height: 56px;
+		border-radius: 14px;
+		background-color: $glass;
+		border: 1px solid $line;
+
+		.clock { font-family: Poppins; font-size: 26px; font-weight: 800; }
+		.money { font-family: Poppins; font-size: 26px; font-weight: 800; color: $green; }
+	}
+
+	.close
+	{
+		align-items: center;
+		gap: 10px;
+		height: 56px;
+		padding: 0 18px;
+		border-radius: 14px;
+		background-color: $glass;
+		border: 1px solid $line;
+		font-size: 17px;
+		font-weight: 600;
+		color: $muted;
+		cursor: pointer;
+
+		&:hover { color: $text; border-color: rgba( 255, 255, 255, 0.3 ); }
+
+		.key
+		{
+			padding: 2px 9px;
+			border-radius: 6px;
+			border: 1px solid rgba( 255, 255, 255, 0.35 );
+			font-weight: 800;
+			color: $text;
+		}
+	}
+
+	.body
+	{
+		flex-grow: 1;
+		border-radius: 20px;
+		overflow: hidden;
+		background-color: $glass;
+		border: 1px solid $line;
+	}
+
+	// ----- map ------------------------------------------------------------------------------------------
+
+	.map-view
+	{
+		position: relative;
+		flex-grow: 1;
+		overflow: hidden;
+		cursor: move;
+		background-color: #2a5f8a;
+	}
+
+	.map-image
+	{
+		position: absolute;
+		background-size: 100% 100%;
+		box-shadow: 0 0 60px rgba( 0, 0, 0, 0.6 );
+	}
+
+	.turf-layer
+	{
+		position: absolute;
+		left: 0;
+		top: 0;
+		width: 100%;
+		height: 100%;
+		pointer-events: none;
+
+		.turf { position: absolute; }
+	}
+
+	.blip-layer
+	{
+		position: absolute;
+		left: 0;
+		top: 0;
+		width: 100%;
+		height: 100%;
+		pointer-events: none;
+	}
+
+	.blip
+	{
+		position: absolute;
+		width: 14px;
+		height: 14px;
+		border-radius: 50%;
+		border: 2px solid rgba( 0, 0, 0, 0.85 );
+
+		&.icon
+		{
+			width: 30px;
+			height: 30px;
+			border-radius: 0;
+			border-width: 0;
+			background-size: 100% 100%;
+		}
+	}
+
+	.player
+	{
+		position: absolute;
+		width: 34px;
+		height: 34px;
+		background-size: 100% 100%;
+	}
+
+	.waypoint
+	{
+		position: absolute;
+		width: 24px;
+		height: 24px;
+		border-radius: 50%;
+		background-color: #ff50aa;
+		border: 3px solid white;
+		box-shadow: 0 0 18px rgba( 255, 80, 170, 0.9 );
+	}
+
+	.map-info
+	{
+		position: absolute;
+		left: 24px;
+		bottom: 22px;
+		right: 24px;
+		flex-direction: column;
+		gap: 6px;
+		pointer-events: none;
+
+		.zone
+		{
+			font-family: Poppins;
+			font-size: 40px;
+			font-weight: 700;
+			font-style: italic;
+			text-shadow: 0 3px 10px rgba( 0, 0, 0, 0.9 );
+		}
+
+		.hint
+		{
+			align-self: flex-start;
+			padding: 8px 16px;
+			border-radius: 10px;
+			background-color: rgba( 0, 0, 0, 0.6 );
+			font-size: 16px;
+			font-weight: 500;
+			color: $muted;
+		}
+	}
+
+	// ----- pages ----------------------------------------------------------------------------------------
+
+	.page
+	{
+		flex-direction: column;
+		flex-grow: 1;
+		padding: 40px 54px;
+		gap: 14px;
+
+		.heading
+		{
+			margin-top: 18px;
+			font-family: Poppins;
+			font-size: 30px;
+			font-weight: 800;
+		}
+
+		.hint { font-size: 18px; color: $muted; margin-bottom: 8px; }
+	}
+
+	.cards
+	{
+		gap: 22px;
+	}
+
+	.card
+	{
+		flex-direction: column;
+		width: 420px;
+		padding: 28px 30px;
+		gap: 10px;
+		border-radius: 18px;
+		background-color: rgba( 255, 255, 255, 0.04 );
+		border: 2px solid $line;
+		cursor: pointer;
+		transition: all 0.12s ease-out;
+
+		&:hover { background-color: rgba( 255, 255, 255, 0.08 ); }
+
+		&.active
+		{
+			border-color: $accent;
+			background-color: rgba( 255, 196, 58, 0.1 );
+
+			.card-title { color: $accent; }
+		}
+
+		.card-title { font-family: Poppins; font-size: 34px; font-weight: 800; }
+		.card-text { font-size: 18px; color: $muted; }
+	}
+
+	.options
+	{
+		gap: 10px;
+	}
+
+	.option
+	{
+		padding: 12px 26px;
+		border-radius: 12px;
+		font-size: 19px;
+		font-weight: 600;
+		color: $muted;
+		background-color: rgba( 255, 255, 255, 0.04 );
+		border: 2px solid $line;
+		cursor: pointer;
+
+		&:hover { color: $text; background-color: rgba( 255, 255, 255, 0.08 ); }
+
+		&.active
+		{
+			color: #0b0d12;
+			background-color: $accent;
+			border-color: $accent;
+		}
+	}
+}

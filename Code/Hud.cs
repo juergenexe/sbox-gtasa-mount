@@ -8,10 +8,18 @@ namespace GtaSa;
 /// Console: gtasa_hud 0 brings back Sandbox's HUD.
 /// </summary>
 [Title( "GTA HUD" ), Category( "GTA San Andreas" ), Icon( "dashboard" )]
-public sealed class GtaHud : Component
+public sealed partial class GtaHud : Component
 {
 	[ConVar( "gtasa_hud", Help = "Show San Andreas' HUD on its maps (0 shows Sandbox's own)" )]
 	public static bool ShowHud { get; set; } = true;
+
+	[ConVar( "gtasa_hud_style", Saved = true, Help = "hd (default): the HUD redrawn sharp at screen resolution. classic: the game's own fonts and pixel art." )]
+	public static string Style { get; set; } = "hd";
+
+	public static bool Classic => string.Equals( Style, "classic", StringComparison.OrdinalIgnoreCase );
+
+	/// <summary>Where the player put a marker on the map, in world space, or null.</summary>
+	public static Vector3? Waypoint { get; set; }
 
 	/// <summary>The local player's money, as GTA counts it.</summary>
 	public static int Money { get; set; }
@@ -53,7 +61,7 @@ public sealed class GtaHud : Component
 	Texture _radar;
 	byte[] _radarPixels;
 	TimeSince _sinceRadar;
-	const int RadarPixels = 192;
+	int RadarPixels => Classic ? 192 : 320;
 
 	float _shownMoney;
 
@@ -97,10 +105,22 @@ public sealed class GtaHud : Component
 		var screen = Screen.Size;
 		var s = screen.y / 448f;
 
-		DrawPlayerInfo( hud, assets, screen, s );
-		DrawRadar( hud, assets, camera, s, screen );
-		DrawNames( hud, assets, screen, s );
-		DrawMessage( hud, assets, screen, s );
+		if ( GtaMenu.IsOpen ) return;
+
+		if ( Classic )
+		{
+			DrawPlayerInfo( hud, assets, screen, s );
+			DrawRadar( hud, assets, camera, s, screen );
+			DrawNames( hud, assets, screen, s );
+			DrawMessage( hud, assets, screen, s );
+		}
+		else
+		{
+			DrawPlayerInfoHd( hud, assets, screen );
+			DrawRadarHd( hud, assets, camera, screen );
+			DrawNamesHd( screen );
+			DrawMessageHd( hud, screen );
+		}
 		DrawCrosshair( hud, assets, screen, s );
 	}
 
@@ -279,7 +299,8 @@ public sealed class GtaHud : Component
 	// ----- bottom right: area and vehicle names ----------------------------------------------------------------
 
 	/// <summary>Like the game: the area's name when you walk or drive into it, and the car's name when you get in.</summary>
-	void DrawNames( Sandbox.Rendering.HudPainter hud, GtaHudAssets a, Vector2 screen, float s )
+	/// <summary>Notice when the area or the vehicle you're in changes, so its name can show.</summary>
+	void UpdateNames()
 	{
 		if ( _sinceZoneCheck > 0.5f && Sandbox.Mounting.Directory.Get( GtaSaMount.MountIdent ) is GtaSaMount mount )
 		{
@@ -301,7 +322,11 @@ public sealed class GtaHud : Component
 			_vehicle = driving.IsValid() ? driving.Root.Name : null;
 			_sinceVehicle = 0;
 		}
+	}
 
+	void DrawNames( Sandbox.Rendering.HudPainter hud, GtaHudAssets a, Vector2 screen, float s )
+	{
+		UpdateNames();
 		var right = screen.x - 30 * s;
 		var bottom = screen.y - 24 * s;
 
@@ -409,13 +434,16 @@ public sealed class GtaHud : Component
 	/// </summary>
 	void RenderRadar( GtaHudAssets a, Vector3 position, float heading, float range )
 	{
-		const int n = RadarPixels;
+		var n = RadarPixels;
+		if ( _radar is not null && _radar.Width != n ) { _radar.Dispose(); _radar = null; _radarPixels = null; }
 		_radarPixels ??= new byte[n * n * 4];
 		_radar ??= Texture.Create( n, n ).WithDynamicUsage().Finish();
 
-		var map = a.RadarMap;
-		const int size = GtaHudAssets.RadarSize;
-		const float metresPerPixel = 6000f / size;
+		// The HD HUD reads the map from a smoothly enlarged copy once it's ready.
+		var sharp = !Classic ? a.SharpMap() : null;
+		var map = sharp ?? a.RadarMap;
+		var size = sharp is not null ? GtaHudAssets.SharpSize : GtaHudAssets.RadarSize;
+		var metresPerPixel = 6000f / size;
 
 		var gx = -position.y / GtaConvert.Scale;
 		var gy = position.x / GtaConvert.Scale;

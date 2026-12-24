@@ -1,0 +1,117 @@
+@using Sandbox;
+@using Sandbox.UI;
+@namespace GtaSa
+@inherits PanelComponent
+
+@*
+	The pause menu on San Andreas maps, opened and closed with M: the whole map (drag, zoom, right-click
+	for a waypoint), who you play as, and the HUD and street settings. The game keeps running behind it.
+*@
+
+<root class="@(IsOpen ? "open" : "")">
+	<div class="backdrop"></div>
+
+	<div class="frame">
+		<div class="topbar">
+			<div class="tabs">
+				@foreach ( var tab in Tabs )
+				{
+					<div class="tab @(tab == Tab ? "active" : "")" onclick=@(() => Tab = tab)>@tab</div>
+				}
+			</div>
+			<div class="spacer"></div>
+			<div class="status">
+				<label class="clock">@Clock</label>
+				<label class="money">@MoneyText</label>
+			</div>
+			<div class="close" onclick=@(() => IsOpen = false)><label class="key">M</label><label>Close</label></div>
+		</div>
+
+		<div class="body">
+			@if ( Tab == "Map" )
+			{
+				<GtaMapView />
+			}
+			else if ( Tab == "Player" )
+			{
+				<div class="page">
+					<label class="heading">Play as</label>
+					<label class="hint">Switch any time. If CJ ever misbehaves, your own body always works.</label>
+					<div class="cards">
+						<div class="card @(GtaPlayerBody.UsePed ? "active" : "")" onclick=@(() => SetValue( "gtasa_cj", true ))>
+							<label class="card-title">CJ</label>
+							<label class="card-text">Carl Johnson, with the game's own animations and holding weapons like in San Andreas.</label>
+						</div>
+						<div class="card @(!GtaPlayerBody.UsePed ? "active" : "")" onclick=@(() => SetValue( "gtasa_cj", false ))>
+							<label class="card-title">Your own body</label>
+							<label class="card-text">Your s&box citizen, in your own clothes, with Sandbox's animations.</label>
+						</div>
+					</div>
+				</div>
+			}
+			else
+			{
+				<div class="page">
+					<label class="heading">HUD</label>
+					<div class="options">
+						<div class="option @(GtaHud.ShowHud && !GtaHud.Classic ? "active" : "")" onclick=@(() => { SetValue( "gtasa_hud", true ); SetValue( "gtasa_hud_style", "hd" ); })>HD</div>
+						<div class="option @(GtaHud.ShowHud && GtaHud.Classic ? "active" : "")" onclick=@(() => { SetValue( "gtasa_hud", true ); SetValue( "gtasa_hud_style", "classic" ); })>Classic pixels</div>
+						<div class="option @(!GtaHud.ShowHud ? "active" : "")" onclick=@(() => SetValue( "gtasa_hud", false ))>Sandbox's own</div>
+					</div>
+
+					<label class="heading">Gang territories on the radar</label>
+					<div class="options">
+						<div class="option @(GtaGangs.ShowTurf ? "active" : "")" onclick=@(() => SetValue( "gtasa_turf", true ))>Show</div>
+						<div class="option @(!GtaGangs.ShowTurf ? "active" : "")" onclick=@(() => SetValue( "gtasa_turf", false ))>Hide</div>
+					</div>
+
+					<label class="heading">Streets</label>
+					<div class="options">
+						@foreach ( var (name, density) in Densities )
+						{
+							<div class="option @(MathF.Abs( GtaPopulation.Density - density ) < 0.01f ? "active" : "")" onclick=@(() => SetValue( "gtasa_density", density ))>@name</div>
+						}
+					</div>
+				</div>
+			}
+		</div>
+	</div>
+</root>
+
+@code
+{
+	static readonly string[] Tabs = ["Map", "Player", "Settings"];
+	static readonly (string, float)[] Densities = [("Like the game", 1), ("Busy", 3), ("Packed", 5)];
+
+	/// <summary>Whether the menu is up; the HUD steps aside while it is.</summary>
+	public static bool IsOpen { get; set; }
+
+	string Tab { get; set; } = "Map";
+
+	static string Clock
+	{
+		get
+		{
+			var hour = GtaTimeCycle.Current?.Hour ?? 12;
+			return $"{(int)hour:00}:{(int)(hour % 1 * 60):00}";
+		}
+	}
+
+	static string MoneyText => GtaHud.Money < 0 ? $"-${-GtaHud.Money:N0}" : $"${GtaHud.Money:N0}";
+
+	static void SetValue( string name, object value ) => ConsoleSystem.SetValue( name, value );
+
+	protected override void OnUpdate()
+	{
+		if ( Input.Keyboard.Pressed( "m" ) ) IsOpen = !IsOpen;
+		if ( IsOpen && Input.Keyboard.Pressed( "escape" ) ) IsOpen = false;
+		SetClass( "open", IsOpen );
+	}
+
+	protected override void OnDisabled()
+	{
+		IsOpen = false;
+	}
+
+	protected override int BuildHash() => IsOpen ? System.HashCode.Combine( Tab, Clock, GtaHud.Money, GtaPlayerBody.UsePed, GtaHud.Style, GtaHud.ShowHud, GtaGangs.ShowTurf, GtaPopulation.Density ) : 0;
+}

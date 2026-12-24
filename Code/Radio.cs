@@ -456,6 +456,16 @@ public sealed class GtaRadio : Component
 
 		var color = (tuning ? new Color( 0.6f, 0.6f, 0.6f ) : new Color( 0.87f, 0.64f, 0.16f )).WithAlpha( alpha );
 
+		// The HD HUD: a clean bold name with a soft shadow, sliding in from above.
+		if ( !GtaHud.Classic )
+		{
+			var u = Screen.Height / 1000f;
+			var drop = (1 - Math.Clamp( sinceBanner / 0.3f, 0, 1 )) * 14 * u;
+			var gold = tuning ? new Color( 0.7f, 0.72f, 0.78f, alpha ) : new Color( 1f, 0.77f, 0.23f, alpha );
+			HudKit.Draw( camera.Hud, HudKit.Text( text.ToUpperInvariant(), 38 * u, gold, weight: 800, outline: 2.5f * u, shadow: 3 * u, spacing: 3 * u ), new Vector2( Screen.Width / 2, 46 * u - drop ), TextFlag.CenterTop );
+			return;
+		}
+
 		// In the game's own menu font where it's there (only capitals), like San Andreas.
 		if ( GtaHudAssets.Get()?.Menu is { } font )
 		{

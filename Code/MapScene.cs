@@ -396,6 +396,9 @@ internal sealed class MapBuilder( GtaSaMount host, string resourcePath, string r
 		fog.MaximumOpacity = 0.85f;
 
 		new GameObject( root, true, "hud" ).AddComponent<GtaHud>();
+		var menu = new GameObject( root, true, "menu" );
+		menu.AddComponent<ScreenPanel>().ZIndex = 500;
+		menu.AddComponent<GtaMenu>();
 		new GameObject( root, true, "players" ).AddComponent<GtaPlayers>();
 		new GameObject( root, true, "population" ).AddComponent<GtaPopulation>();
 		new GameObject( root, true, "gangs" ).AddComponent<GtaGangs>();

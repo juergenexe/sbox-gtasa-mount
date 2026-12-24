@@ -204,6 +204,85 @@ internal sealed class GtaHudAssets
 		return tex;
 	}
 
+	/// <summary>The radar map enlarged twice over with smooth (Catmull-Rom) filtering, for the HD radar and map.</summary>
+	public const int SharpSize = RadarSize * 2;
+	byte[] _sharp;
+	bool _sharpStarted;
+	Texture _mapTexture;
+
+	/// <summary>The enlarged map, or null while it's still being made (it takes a moment, off the main thread).</summary>
+	public byte[] SharpMap()
+	{
+		if ( _sharp is not null || _sharpStarted || RadarMap is null ) return _sharp;
+		_sharpStarted = true;
+		var source = RadarMap;
+		_ = GameTask.RunInThreadAsync( () => { _sharp = Enlarge( source, RadarSize ); } );
+		return null;
+	}
+
+	/// <summary>The whole map as one texture, sharp when the enlarged copy is ready.</summary>
+	public Texture MapTexture()
+	{
+		if ( _mapTexture is not null && (_mapTexture.Width == SharpSize || _sharp is null) ) return _mapTexture;
+		var sharp = SharpMap();
+		var size = sharp is not null ? SharpSize : RadarSize;
+		_mapTexture?.Dispose();
+		_mapTexture = global::Sandbox.Texture.Create( size, size ).WithData( sharp ?? RadarMap ).WithMips().Finish();
+		return _mapTexture;
+	}
+
+	static byte[] Enlarge( byte[] src, int size )
+	{
+		var w = size * 2;
+		var across = new float[size * w * 4];
+		// Across first, then down: four samples each way.
+		for ( var y = 0; y < size; y++ )
+			for ( var x = 0; x < w; x++ )
+			{
+				var sx = (x + 0.5f) / 2 - 0.5f;
+				var x0 = (int)MathF.Floor( sx );
+				var t = sx - x0;
+				for ( var c = 0; c < 4; c++ )
+				{
+					float v = 0;
+					for ( var k = -1; k <= 2; k++ )
+					{
+						var xi = Math.Clamp( x0 + k, 0, size - 1 );
+						v += src[(y * size + xi) * 4 + c] * CatmullRom( k - t );
+					}
+					across[(y * w + x) * 4 + c] = v;
+				}
+			}
+
+		var dst = new byte[w * w * 4];
+		for ( var y = 0; y < w; y++ )
+		{
+			var sy = (y + 0.5f) / 2 - 0.5f;
+			var y0 = (int)MathF.Floor( sy );
+			var t = sy - y0;
+			for ( var x = 0; x < w; x++ )
+				for ( var c = 0; c < 4; c++ )
+				{
+					float v = 0;
+					for ( var k = -1; k <= 2; k++ )
+					{
+						var yi = Math.Clamp( y0 + k, 0, size - 1 );
+						v += across[(yi * w + x) * 4 + c] * CatmullRom( k - t );
+					}
+					dst[(y * w + x) * 4 + c] = (byte)Math.Clamp( v + 0.5f, 0, 255 );
+				}
+		}
+		return dst;
+	}
+
+	static float CatmullRom( float x )
+	{
+		x = MathF.Abs( x );
+		if ( x < 1 ) return 1.5f * x * x * x - 2.5f * x * x + 1;
+		if ( x < 2 ) return -0.5f * x * x * x + 2.5f * x * x - 4 * x + 2;
+		return 0;
+	}
+
 	static byte[] BuildRadarMap( GtaSaMount mount )
 	{
 		var map = new byte[RadarSize * RadarSize * 4];
