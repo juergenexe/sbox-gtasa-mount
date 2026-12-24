@@ -209,6 +209,8 @@ public sealed partial class GtaPlayerBody : Component, Component.IDamageable.IEv
 		{
 			body.Animation.Parameters.Set( PedGraphLoader.Speed, driving ? 0 : velocity.WithZ( 0 ).Length );
 			body.Animation.Parameters.Set( PedGraphLoader.Seated, driving );
+			var ride = driving && seat.GameObject.Root.GetComponent<GtaCraft>() is { RideStyle: { } r } && PedGraphLoader.RideAnims.ContainsKey( r ) ? r : "car";
+			body.Animation.Parameters.Set( PedGraphLoader.Ride, ride );
 			body.Animation.Parameters.Set( PedGraphLoader.Falling, falling );
 			body.Animation.Parameters.Set( PedGraphLoader.Swimming, swimming );
 			body.Animation.Parameters.Set( PedGraphLoader.Underwater, underwater );

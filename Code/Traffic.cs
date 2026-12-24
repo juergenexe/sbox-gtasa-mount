@@ -75,6 +75,9 @@ public sealed class GtaPopulation : Component
 		Cull( cars, players, Scene.Camera );
 		SweepStrays( players );
 
+		// Nobody walks the streets of an interior (and the host's player being inside one stops it filling up).
+		if ( GtaInteriors.Current != 0 ) return;
+
 		var anchor = Random.Shared.FromList( players );
 		pedPool.Tick( this, WantedPeds( anchor ) );
 		carPool.Tick( this, WantedCars( anchor ) );

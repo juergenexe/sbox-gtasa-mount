@@ -263,11 +263,29 @@ internal sealed class PedGraphLoader( string model, bool player = false ) : Reso
 		["rifle"] = (("rifle", "RIFLE_fire"), ("rifle", "RIFLE_load")),
 		["sniper"] = (("sniper", "WEAPON_sniper"), null),
 		["flame"] = (("flame", "FLAME_fire"), null),
+		["grenade"] = (("grenade", "WEAPON_throw"), null),
+		["rocket"] = (("rocket", "RocketFire"), null),
+		["spraycan"] = (("spraycan", "spraycan_fire"), null),
 		["fists"] = (("ped", "FightA_1"), null),
 		["bat"] = (("baseball", "Bat_1"), null),
 		["knife"] = (("knife", "knife_1"), null),
 		["chainsaw"] = (("chainsaw", "CSAW_1"), null),
 	};
+
+	/// <summary>How the rider sits each kind of bike (vehicles.ide's anim group): sports bike, chopper, scooter, dirt bike, bicycles.</summary>
+	public static readonly Dictionary<string, (string Ifp, string Anim)> RideAnims = new()
+	{
+		["bikes"] = ("bikes", "BIKEs_Ride"),
+		["bikeh"] = ("bikeh", "BIKEh_Ride"),
+		["bikev"] = ("bikev", "BIKEv_Ride"),
+		["biked"] = ("biked", "BIKEd_Ride"),
+		["bmx"] = ("bmx", "BMX_Ride"),
+		["mtb"] = ("mtb", "MTB_Ride"),
+		["choppa"] = ("choppa", "CHOPPA_ride"),
+	};
+
+	/// <summary>Sat in a car (or a boat, helicopter or plane), or astride one of the bikes above.</summary>
+	public const string Ride = "ride";
 
 	public static readonly (string Ifp, string Anim)[] PlayerAnims =
 	[
@@ -278,7 +296,7 @@ internal sealed class PedGraphLoader( string model, bool player = false ) : Reso
 	];
 
 	public static IEnumerable<(string Ifp, string Anim)> AllPlayerAnims =>
-		PlayerAnims.Concat( SwimAnims ).Concat( GunAnims.Values.Select( g => g.Fire ) ).Concat( GunAnims.Values.Where( g => g.Reload is not null ).Select( g => g.Reload.Value ) ).Distinct();
+		PlayerAnims.Concat( SwimAnims ).Concat( RideAnims.Values ).Concat( GunAnims.Values.Select( g => g.Fire ) ).Concat( GunAnims.Values.Where( g => g.Reload is not null ).Select( g => g.Reload.Value ) ).Distinct();
 
 	public const string Speed = "speed";
 	public const string Dying = "dying";
@@ -325,6 +343,7 @@ internal sealed class PedGraphLoader( string model, bool player = false ) : Reso
 		var moveX = player ? builder.FloatParameter( MoveX ) : default;
 		var moveY = player ? builder.FloatParameter( MoveY ) : default;
 		var climbing = player ? builder.BoolParameter( Climbing ) : default;
+		var ride = player ? builder.IdParameter( Ride, ["car", .. RideAnims.Keys] ) : default;
 		var armAim = player ? builder.BoolParameter( ArmAim ) : default;
 		var aimHand = player ? builder.TargetParameter( AimHand ) : default;
 		var aimPitch = player ? builder.FloatParameter( AimPitch ) : default;
@@ -447,9 +466,11 @@ internal sealed class PedGraphLoader( string model, bool player = false ) : Reso
 		} );
 		var aimed = builder.TwoBoneIK( leaning, "r_hand", aimHand, new GraphBuilder.TwoBoneIKSettings { Enabled = armAim, WorldSpace = true, BlendTime = 0.12f } );
 
+		var sitting = IdSwitch( ride, ClipNode( ("ped", SitAnim), true ), 0.1f,
+			RideAnims.Select( r => (r.Key, ClipNode( r.Value, true )) ).ToArray() );
 		var root = Switch( aimed, 0.2f,
 			(ClipNode( ("ped", DeathAnim), false ), dying),
-			(ClipNode( ("ped", SitAnim), true ), seated),
+			(sitting, seated),
 			(swim, swimming),
 			(climbs, climbing) );
 		return builder.Create( root, Path );

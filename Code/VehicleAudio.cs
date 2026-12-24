@@ -143,11 +143,14 @@ public sealed class GtaVehicleAudio : Component, Component.ICollisionListener
 	GtaVehicle ownCar;
 	BaseChair seat;
 
+	GtaCraft craft;
+
 	protected override void OnStart()
 	{
 		sandboxCar = Components.GetAll().FirstOrDefault( c => c.GetType().Name == "FourWheelVehicle" );
 		sandboxCarType = sandboxCar is null ? null : Game.TypeLibrary.GetType( sandboxCar.GetType() );
 		ownCar = GetComponent<GtaVehicle>();
+		craft = GetComponent<GtaCraft>();
 		seat = GetComponentInChildren<BaseChair>( true, true );
 		lastPosition = WorldPosition;
 	}
@@ -191,7 +194,7 @@ public sealed class GtaVehicleAudio : Component, Component.ICollisionListener
 		else
 		{
 			engineOn = occupant.IsValid();
-			var input = ownCar.IsValid() ? ownCar.Throttle : 0;
+			var input = ownCar.IsValid() ? ownCar.Throttle : craft.IsValid() ? MathF.Max( craft.Throttle, craft.Engine ) : 0;
 			reversing = input < -0.1f && forwardSpeed < 50;
 			throttle = MathF.Abs( input ) > 0.1f;
 			gear = (int)(speedFraction * 5);

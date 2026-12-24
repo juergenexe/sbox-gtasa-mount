@@ -115,6 +115,18 @@ internal sealed class MapBuilder( GtaSaMount host, string resourcePath, string r
 		Log.Info( $"[gtasa] Map ready: {built} chunks" );
 	}
 
+	/// <summary>Some placements (an interior) built on their own, the way the map's chunks are, under a new object.</summary>
+	public GameObject BuildPart( string name, IEnumerable<(IplInstance Inst, IdeFile.ModelDef Def)> placements )
+	{
+		foreach ( var placed in placements ) AddInstance( placed );
+		var root = new GameObject( true, name );
+		foreach ( var ((cx, cy, on, off), chunk) in _chunks )
+			CreateChunk( root, $"{name}_{cx}_{cy}_{on}_{off}", chunk );
+		_chunks.Clear();
+		_geometry.Clear();
+		return root;
+	}
+
 	ModelGeometry Geometry( IdeFile.ModelDef def )
 	{
 		if ( _geometry.TryGetValue( def.Model, out var cached ) ) return cached;
@@ -389,6 +401,7 @@ internal sealed class MapBuilder( GtaSaMount host, string resourcePath, string r
 		new GameObject( root, true, "gangs" ).AddComponent<GtaGangs>();
 		new GameObject( root, true, "pickups" ).AddComponent<GtaPickups>();
 		new GameObject( root, true, "police" ).AddComponent<GtaWanted>();
+		new GameObject( root, true, "interiors" ).AddComponent<GtaInteriors>();
 
 		var clock = new GameObject( root, true, "time" ) { NetworkMode = NetworkMode.Object };
 		var cycle = clock.AddComponent<GtaTimeCycle>();

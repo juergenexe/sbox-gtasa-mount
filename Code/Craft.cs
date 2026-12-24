@@ -1,0 +1,486 @@
+using GtaSa.Formats;
+
+namespace GtaSa;
+
+/// <summary>
+/// Everything that drives that isn't a car: motorbikes and bicycles, boats, helicopters and planes. One rigid body
+/// moved by forces, with the controls the game gives each kind, tuned from handling.cfg where it has numbers.
+/// <list type="bullet">
+/// <item>Bikes: W/S throttle and brake, A/D steer; they stay upright and lean into turns.</item>
+/// <item>Boats: W/S throttle, A/D rudder; they float on the game's water.</item>
+/// <item>Helicopters: Space/Ctrl climb and descend, W/S tip forward and back, A/D turn.</item>
+/// <item>Planes: W/S throttle, Space/Ctrl pull up and push down, A/D bank and turn; they need speed to fly.</item>
+/// </list>
+/// </summary>
+public sealed class GtaCraft : Component
+{
+	public enum Kinds { Bike, Bmx, Boat, Heli, Plane }
+
+	[Property] public Kinds Kind { get; set; }
+	[Property] public BaseChair Seat { get; set; }
+	/// <summary>How the rider sits (vehicles.ide's anim group: bikes, bmx, ...), for the rider's pose.</summary>
+	[Property] public string RideStyle { get; set; }
+
+	/// <summary>Where it touches the ground: wheels, skids or the hull's keel (local, at rest).</summary>
+	[Property] public List<Vector3> Contacts { get; set; } = new();
+	/// <summary>Points on the hull that float (boats; planes and helis bob if they come down in the sea).</summary>
+	[Property] public List<Vector3> Floats { get; set; } = new();
+
+	/// <summary>Top speed on its own power, inches a second.</summary>
+	[Property] public float MaxSpeed { get; set; } = 1500;
+	/// <summary>Engine pull, inches a second squared.</summary>
+	[Property] public float Acceleration { get; set; } = 400;
+	[Property] public float SteeringLock { get; set; } = 35;
+
+	[Sync( SyncFlags.FromHost )] public float Throttle { get; private set; }
+	[Sync( SyncFlags.FromHost )] public float Steer { get; private set; }
+	[Sync( SyncFlags.FromHost )] public float Lift { get; private set; }
+	/// <summary>How hard the engine is going, 0 to 1 (rotor speed for a heli, prop for a plane).</summary>
+	[Sync( SyncFlags.FromHost )] public float Engine { get; private set; }
+
+	const float SuspensionTravel = 8;
+
+	Rigidbody body;
+	(float Throttle, float Steer, float Lift) sent;
+	TimeSince sinceSent;
+
+	bool Flies => Kind is Kinds.Heli or Kinds.Plane;
+	bool TwoWheels => Kind is Kinds.Bike or Kinds.Bmx;
+
+	protected override void OnStart()
+	{
+		body = GetComponent<Rigidbody>();
+	}
+
+	protected override void OnUpdate() => ReadDriverInput();
+
+	void ReadDriverInput()
+	{
+		var driver = Seat.IsValid() ? Seat.GetOccupant() : null;
+		if ( !driver.IsValid() || driver.IsProxy ) return;
+
+		var lift = (Input.Down( "jump" ) ? 1f : 0f) - (Input.Down( "duck" ) ? 1f : 0f);
+		var input = (Throttle: Input.AnalogMove.x, Steer: Input.AnalogMove.y, Lift: lift);
+		if ( input == sent && sinceSent < 0.25f ) return;
+
+		sent = input;
+		sinceSent = 0;
+		SendInput( input.Throttle, input.Steer, input.Lift );
+	}
+
+	[Rpc.Host]
+	void SendInput( float throttle, float steer, float lift )
+	{
+		var driver = Seat.IsValid() ? Seat.GetOccupant() : null;
+		if ( !driver.IsValid() ) return;
+		if ( Rpc.Caller is { } caller && driver.Network.Owner is { } owner && caller != owner ) return;
+
+		Throttle = throttle.Clamp( -1, 1 );
+		Steer = steer.Clamp( -1, 1 );
+		Lift = lift.Clamp( -1, 1 );
+	}
+
+	protected override void OnFixedUpdate()
+	{
+		if ( IsProxy || !body.IsValid() || body.PhysicsBody is not { } physics ) return;
+
+		var driven = Seat.IsValid() && Seat.GetOccupant().IsValid();
+		if ( !driven ) { Throttle = 0; Steer = 0; Lift = 0; }
+
+		// The engine winds up when someone's at the controls and down when they leave.
+		Engine = Engine.LerpTo( driven ? (Flies ? 0.6f + 0.4f * MathF.Max( MathF.Abs( Lift ), MathF.Abs( Throttle ) ) : MathF.Abs( Throttle )) : 0, Time.Delta * (Flies ? 0.6f : 3) );
+
+		var dt = Time.Delta;
+		var mass = physics.Mass;
+		var gravity = MathF.Max( Scene.PhysicsWorld.Gravity.Length, 1 );
+
+		var grounded = Suspension( mass, gravity, dt, driven );
+		var floating = Buoyancy( mass, gravity, dt );
+
+		switch ( Kind )
+		{
+			case Kinds.Bike or Kinds.Bmx: Ride( grounded, dt ); break;
+			case Kinds.Boat: Sail( floating, mass, dt ); break;
+			case Kinds.Heli: Hover( mass, gravity, dt ); break;
+			case Kinds.Plane: Fly( mass, gravity, dt, grounded ); break;
+		}
+	}
+
+	// ------------------------------------------------------------------ ground
+
+	/// <summary>Springs under each contact point, with grip sideways and rolling ahead. Returns how many touch.</summary>
+	int Suspension( float mass, float gravity, float dt, bool driven )
+	{
+		if ( Contacts.Count == 0 ) return 0;
+		var share = mass / Contacts.Count;
+		var stiffness = share * gravity / SuspensionTravel * 1.4f;
+		var damping = 2 * MathF.Sqrt( stiffness * share ) * 0.5f;
+		var rotation = WorldRotation;
+		var up = rotation.Up;
+		var touching = 0;
+
+		for ( var i = 0; i < Contacts.Count; i++ )
+		{
+			var anchor = WorldTransform.PointToWorld( Contacts[i] ) + up * SuspensionTravel;
+			var length = SuspensionTravel * 2;
+			var hit = Scene.Trace.Ray( anchor, anchor - up * length ).IgnoreGameObjectHierarchy( GameObject )
+				.WithoutTags( "player", "playercontroller", "trigger", "debris", "water" ).Run();
+			if ( !hit.Hit || hit.StartedSolid ) continue;
+			touching++;
+
+			var contact = hit.HitPosition;
+			var pointVelocity = body.GetVelocityAtPoint( contact );
+			var compression = length - hit.Distance;
+			var load = MathF.Max( 0, stiffness * compression - damping * Vector3.Dot( pointVelocity, up ) );
+			body.ApplyImpulseAt( contact, up * load * dt );
+
+			// Front wheel steers (bikes); everything rolls freely ahead and grips sideways.
+			var steer = TwoWheels && Contacts[i].x > 0 ? Rotation.FromYaw( Steer * SteeringLock * (1 - 0.6f * SpeedFraction) ) : Rotation.Identity;
+			var forward = (rotation * steer).Forward;
+			forward = (forward - hit.Normal * Vector3.Dot( forward, hit.Normal )).Normal;
+			var right = Vector3.Cross( forward, hit.Normal ).Normal;
+
+			var lateral = -Vector3.Dot( pointVelocity, right ) * share * 0.3f;
+			var along = Vector3.Dot( pointVelocity, forward );
+			var longitudinal = -along * share * (driven ? 0.004f : 0.03f);
+
+			// Brakes: on two wheels, backing off the throttle past a stop; on planes and helis, no power to the wheels.
+			if ( TwoWheels )
+			{
+				var braking = Throttle < -0.1f && along > 50;
+				if ( braking ) longitudinal = -MathF.Sign( along ) * MathF.Min( MathF.Abs( along ) * share, 900 * share * dt );
+				else if ( MathF.Abs( Throttle ) > 0.05f && MathF.Abs( along ) < (Throttle < 0 ? MaxSpeed * 0.2f : MaxSpeed) )
+					longitudinal += Throttle * Acceleration * share * dt;
+			}
+			else if ( !driven )
+			{
+				longitudinal = -along * share * 0.2f; // parked
+			}
+
+			var tyre = right * lateral + forward * longitudinal;
+			var max = 1.4f * load * dt;
+			if ( tyre.Length > max ) tyre = tyre.Normal * max;
+			body.ApplyImpulseAt( contact, tyre );
+		}
+
+		return touching;
+	}
+
+	float SpeedFraction => body.IsValid() ? (body.Velocity.Length / MathF.Max( MaxSpeed, 1 )).Clamp( 0, 1 ) : 0;
+
+	/// <summary>Turn the body toward a rotation (as an angular velocity), the way a rider, pilot or autopilot would.</summary>
+	void Steady( Rotation target, float strength, float dt )
+	{
+		// The turn from here to there as an axis and angle (the short way round).
+		var delta = target * WorldRotation.Inverse;
+		if ( delta.w < 0 ) delta = new Rotation( -delta.x, -delta.y, -delta.z, -delta.w );
+		var half = MathF.Acos( Math.Clamp( delta.w, -1f, 1f ) );
+		var sin = MathF.Sin( half );
+		var axis = sin > 0.0001f ? new Vector3( delta.x, delta.y, delta.z ) / sin : Vector3.Zero;
+		var wanted = axis * (2 * half) * strength;
+		body.AngularVelocity = Vector3.Lerp( body.AngularVelocity, wanted, MathF.Min( 1, dt * strength ) );
+	}
+
+	// ------------------------------------------------------------------ bikes
+
+	void Ride( int grounded, float dt )
+	{
+		// Upright, leaning into the turn the faster it goes, like a rider would; the yaw is the tyres' business.
+		var lean = -Steer * 35 * SpeedFraction;
+		var heading = WorldRotation.Angles();
+		var upright = Rotation.From( heading.pitch * (grounded > 0 ? 1 : 0.5f), heading.yaw, lean );
+		if ( grounded == 0 )
+		{
+			var current = body.AngularVelocity;
+			Steady( upright, 2, dt );
+			body.AngularVelocity = body.AngularVelocity.WithZ( current.z );
+			return;
+		}
+
+		// On its wheels the rider holds it up: two narrow contacts can't, and a torque on the body loses to the
+		// solver, so the roll is eased toward the wanted lean directly (keeping the body's motion).
+		var velocity = body.Velocity;
+		var spin = body.AngularVelocity;
+		WorldRotation = Rotation.Slerp( WorldRotation, Rotation.From( heading.pitch, heading.yaw, lean ), MathF.Min( 1, dt * 10 ) );
+		var forward = WorldRotation.Forward;
+		body.Velocity = velocity;
+		body.AngularVelocity = spin - forward * Vector3.Dot( spin, forward );
+	}
+
+	// ------------------------------------------------------------------ water
+
+	/// <summary>Floats push up where they're under the surface. Returns the share of them in the water.</summary>
+	float Buoyancy( float mass, float gravity, float dt )
+	{
+		if ( Floats.Count == 0 ) return 0;
+		var share = mass / Floats.Count;
+		var wet = 0;
+		foreach ( var local in Floats )
+		{
+			var at = WorldTransform.PointToWorld( local );
+			if ( GtaWater.SurfaceAt( Scene, at ) is not { } surface || at.z >= surface ) continue;
+			wet++;
+			var depth = MathF.Min( surface - at.z, 40 );
+			var velocity = body.GetVelocityAtPoint( at );
+			// Enough to hold it with each float a third under, and the water slows anything moving through it.
+			var push = share * gravity * (depth / 14) - velocity.z * share * 1.5f;
+			body.ApplyImpulseAt( at, Vector3.Up * MathF.Max( 0, push ) * dt );
+			body.ApplyImpulseAt( at, -velocity.WithZ( 0 ) * share * 0.15f * dt );
+		}
+		return wet / (float)Floats.Count;
+	}
+
+	void Sail( float floating, float mass, float dt )
+	{
+		if ( floating <= 0 ) return;
+		var forward = WorldRotation.Forward.WithZ( 0 ).Normal;
+		var right = WorldRotation.Right.WithZ( 0 ).Normal;
+		var velocity = body.Velocity;
+		var speed = Vector3.Dot( velocity, forward );
+
+		// The propeller pushes from the stern; the hull won't slide sideways much.
+		if ( MathF.Abs( Throttle ) > 0.05f && MathF.Abs( speed ) < (Throttle < 0 ? MaxSpeed * 0.3f : MaxSpeed) )
+			body.ApplyImpulse( forward * Throttle * Acceleration * mass * floating * dt );
+		// The engine's water volumes drag anything in them to a crawl; a planing hull doesn't feel that.
+		if ( speed > 0 ) body.ApplyImpulse( forward * speed * mass * floating * 0.95f * dt );
+		body.ApplyImpulse( -right * Vector3.Dot( velocity, right ) * mass * 0.8f * floating * dt );
+
+		// The rudder turns it, more the faster it goes (and backwards when reversing).
+		var yawRate = -Steer * 1.6f * Math.Clamp( speed / 400, -1f, 1f );
+		body.AngularVelocity = body.AngularVelocity.WithZ( body.AngularVelocity.z.LerpTo( yawRate, dt * 3 ) );
+
+		// The bow rises at speed, and the hull settles level otherwise.
+		var heading = WorldRotation.Angles();
+		var trim = Rotation.From( -6 * SpeedFraction, heading.yaw, -Steer * 8 * SpeedFraction );
+		var spin = body.AngularVelocity.z;
+		Steady( trim, 2, dt );
+		body.AngularVelocity = body.AngularVelocity.WithZ( spin );
+	}
+
+	// ------------------------------------------------------------------ air
+
+	void Hover( float mass, float gravity, float dt )
+	{
+		if ( Engine < 0.05f ) return;
+
+		// Lift along the rotor's axis: holds it up at a hover, more to climb, less to come down.
+		var power = Engine.Clamp( 0, 1 );
+		var collective = 1 + Lift * 0.7f;
+		var lift = WorldRotation.Up * mass * gravity * collective * power;
+		body.ApplyForce( lift );
+
+		// Air resistance, so it drifts to a stop rather than sliding forever.
+		var velocity = body.Velocity;
+		body.ApplyForce( -velocity * mass * 0.4f * power );
+		if ( MathF.Abs( Lift ) < 0.1f ) body.ApplyForce( Vector3.Up * -velocity.z * mass * 1.5f * power );
+
+		// Tip forward (W) or back (S) to fly that way, and turn with A/D, banking a little.
+		var heading = WorldRotation.Angles();
+		var yawRate = -Steer * 70;
+		var target = Rotation.From( Throttle * 22, heading.yaw + yawRate * dt * 4, -Steer * 12 );
+		Steady( target, 3 * power, dt );
+	}
+
+	void Fly( float mass, float gravity, float dt, int grounded )
+	{
+		var forward = WorldRotation.Forward;
+		var velocity = body.Velocity;
+		var airspeed = Vector3.Dot( velocity, forward );
+
+		// Thrust from the throttle (it holds what it's given: W more, S less), and drag that grows with speed.
+		power = (power + Throttle * dt * 0.6f).Clamp( 0, 1 );
+		Engine = MathF.Max( Engine, power );
+		body.ApplyForce( forward * power * Acceleration * mass );
+		body.ApplyForce( -velocity * mass * 0.08f );
+
+		// The wings lift with speed squared: by take-off speed they carry the whole weight.
+		var takeOff = MaxSpeed * 0.45f;
+		var liftFraction = MathF.Max( 0, airspeed / takeOff );
+		var lift = MathF.Min( liftFraction * liftFraction, 1.6f ) * mass * gravity;
+		body.ApplyForce( WorldRotation.Up * lift );
+
+		// The air pushes it the way it points: sideways slip turns into forward speed.
+		var right = WorldRotation.Right;
+		body.ApplyForce( -right * Vector3.Dot( velocity, right ) * mass * 1.2f * MathF.Min( 1, liftFraction ) );
+
+		// Controls work by airflow: nothing at a standstill, full at speed.
+		var authority = MathF.Min( 1, liftFraction );
+		var local = WorldRotation.Inverse * body.AngularVelocity;
+		var pitchRate = -Lift * 1.2f * authority;
+		var rollRate = Steer * 2f * authority;
+		// Banked, it turns; level, it settles.
+		var bank = WorldRotation.Angles().roll;
+		var yawRate = -bank / 45 * 0.6f * authority;
+		if ( grounded > 0 ) { rollRate = 0; yawRate = -Steer * 0.8f; pitchRate = MathF.Max( pitchRate, -0.1f ); }
+		var wanted = new Vector3( rollRate, pitchRate, yawRate );
+		local = Vector3.Lerp( local, wanted, MathF.Min( 1, dt * 4 ) );
+		body.AngularVelocity = WorldRotation * local;
+	}
+
+	float power;
+}
+
+/// <summary>
+/// entities/vehicles/gtasa_&lt;model&gt;.prefab for what isn't a car: the body with its own collision, a seat, a chase
+/// camera, the engine's sounds and a <see cref="GtaCraft"/> to drive it.
+/// </summary>
+internal sealed class CraftPrefabLoader( string model, string title, ContentRef source, IdeFile.ModelDef def, HandlingFile.Entry handling ) : ResourceLoader<GtaSaMount>
+{
+	PrefabFile prefab;
+
+	GtaCraft.Kinds Kind => def.VehicleType switch
+	{
+		"bike" => GtaCraft.Kinds.Bike,
+		"bmx" => GtaCraft.Kinds.Bmx,
+		"boat" => GtaCraft.Kinds.Boat,
+		"heli" => GtaCraft.Kinds.Heli,
+		_ => GtaCraft.Kinds.Plane,
+	};
+
+	protected override async Task<object> LoadAsync()
+	{
+		DffFile dff;
+		try { dff = DffFile.Parse( Host.Read( source ) ); }
+		catch ( Exception e ) { Log.Warning( $"[gtasa] {Path}: {e.Message}" ); return null; }
+
+		var modelPath = GtaSaMount.ResourcePath( $"vehicles/{model}/body", ".vmdl" );
+		var body = await Host.GetByPath( modelPath ).GetOrCreate() as Model;
+		if ( body is null || body.IsError ) return null;
+
+		Vector3? Dummy( string name ) => RiggedVehicleLoader.Dummy( dff, name );
+		var bounds = body.Bounds;
+		var kind = Kind;
+
+		var builder = new PrefabBuilder().WithName( Path )
+			.WithMetadata( "Title", title )
+			.WithMetadata( "Group", Host.Title )
+			.WithMetadata( "PreviewModel", modelPath );
+
+		using ( builder.Scope() )
+		{
+			Game.ActiveScene.Enabled = false;
+
+			var go = new GameObject( true, title ) { NetworkMode = NetworkMode.Object };
+			go.Tags.Add( "removable" );
+
+			go.AddComponent<ModelRenderer>().Model = body;
+			var collider = go.AddComponent<ModelCollider>();
+			collider.Model = body;
+			collider.Surface = Surface.FindByName( "metal.sheet" );
+
+			var rigidbody = go.AddComponent<Rigidbody>();
+			rigidbody.MassOverride = Math.Clamp( handling?.Mass > 0 ? handling.Mass : 1000, 60, 20000 );
+			rigidbody.EnhancedCcd = true;
+			rigidbody.LinearDamping = 0.05f;
+			rigidbody.AngularDamping = kind is GtaCraft.Kinds.Bike or GtaCraft.Kinds.Bmx ? 2 : 1;
+
+			// The seat: on the rider's or pilot's spot, and you get off to the side.
+			var seatAt = Dummy( "ped_frontseat" ) ?? new Vector3( 0, 0, bounds.Center.z );
+			if ( kind is not (GtaCraft.Kinds.Bike or GtaCraft.Kinds.Bmx) ) seatAt = seatAt.WithY( MathF.Abs( seatAt.y ) );
+			var seatObject = new GameObject( go, true, "driver_seat" ) { LocalPosition = seatAt };
+			var sit = new GameObject( seatObject, true, "sit" ) { LocalPosition = Vector3.Down * 16 };
+			var eye = new GameObject( seatObject, true, "eye" ) { LocalPosition = Vector3.Up * 26 };
+			var side = MathF.Max( bounds.Maxs.y, 30 ) + 40;
+			var exitLeft = new GameObject( go, true, "exit_left" ) { LocalPosition = new Vector3( seatAt.x, side, seatAt.z ) };
+			var exitRight = new GameObject( go, true, "exit_right" ) { LocalPosition = new Vector3( seatAt.x, -side, seatAt.z ) };
+
+			var chair = seatObject.AddComponent<BaseChair>();
+			chair.SeatPosition = sit;
+			chair.EyePosition = eye;
+			chair.ExitPoints = [exitLeft, exitRight];
+			chair.TooltipTitle = kind switch { GtaCraft.Kinds.Heli or GtaCraft.Kinds.Plane => "Fly", GtaCraft.Kinds.Boat => "Steer", _ => "Ride" };
+			chair.TooltipIcon = kind switch { GtaCraft.Kinds.Heli or GtaCraft.Kinds.Plane => "flight", GtaCraft.Kinds.Boat => "directions_boat", _ => "two_wheeler" };
+			chair.AllowWeapons = false;
+
+			var craft = go.AddComponent<GtaCraft>();
+			craft.Kind = kind;
+			craft.Seat = chair;
+			craft.RideStyle = def.AnimGroup;
+			craft.Contacts = Contacts( kind, Dummy, bounds );
+			craft.Floats = Floats( kind, bounds );
+
+			const float KmhToInches = 1000f / 3600f * GtaConvert.Scale;
+			var top = handling?.MaxVelocity > 0 ? handling.MaxVelocity : 160;
+			craft.MaxSpeed = top * KmhToInches * 0.85f;
+			craft.Acceleration = kind switch
+			{
+				GtaCraft.Kinds.Plane => 14 * GtaConvert.Scale,
+				GtaCraft.Kinds.Bmx => 3 * GtaConvert.Scale,
+				// Boats' figures are on a smaller scale than the road vehicles' (the Speeder's is 2.5).
+				GtaCraft.Kinds.Boat => MathF.Max( handling?.EngineAcceleration ?? 2, 0.7f ) * GtaConvert.Scale * 2.5f,
+				_ => MathF.Max( handling?.EngineAcceleration ?? 8, 4 ) * GtaConvert.Scale * 0.3f,
+			};
+			craft.SteeringLock = handling?.SteeringLock > 0 ? handling.SteeringLock : 35;
+
+			if ( Game.TypeLibrary.GetType( "VehicleCamera" ) is { } cameraType )
+			{
+				var camera = go.Components.Create( cameraType );
+				var size = bounds.Size.Length;
+				Set( camera, "Height", MathF.Max( 90f, size * 0.35f ) );
+				Set( camera, "LookHeight", 50f );
+				Set( camera, "Distance", MathF.Max( 200f, size * 1.1f ) );
+			}
+
+			var audio = go.AddComponent<GtaVehicleAudio>();
+			audio.MaxSpeed = craft.MaxSpeed;
+			VehicleSoundBanks.Configure( audio, Host.Sfx, model, handling?.Mass ?? 1000 );
+		}
+
+		return prefab = builder.Create();
+	}
+
+	/// <summary>Wheels for bikes (two pairs a hand's width apart, so it can stand), wheels or skids for aircraft.</summary>
+	static List<Vector3> Contacts( GtaCraft.Kinds kind, Func<string, Vector3?> dummy, BBox bounds )
+	{
+		var low = bounds.Mins.z;
+		switch ( kind )
+		{
+			case GtaCraft.Kinds.Bike or GtaCraft.Kinds.Bmx:
+			{
+				// Bike wheels are part of the body; their frames say where they are.
+				var front = new Vector3( bounds.Maxs.x * 0.75f, 0, low + 2 );
+				var rear = new Vector3( bounds.Mins.x * 0.75f, 0, low + 2 );
+				return [front.WithY( 5 ), front.WithY( -5 ), rear.WithY( 5 ), rear.WithY( -5 )];
+			}
+
+			case GtaCraft.Kinds.Boat:
+				return [];
+
+			default:
+			{
+				var wheels = new[] { "wheel_lf_dummy", "wheel_rf_dummy", "wheel_lb_dummy", "wheel_rb_dummy" }
+					.Select( dummy ).Where( w => w is not null ).Select( w => w.Value ).Distinct().ToList();
+				if ( wheels.Count >= 3 ) return wheels;
+				// No wheel frames: the four corners of the underside.
+				return
+				[
+					new Vector3( bounds.Maxs.x * 0.6f, bounds.Maxs.y * 0.6f, low ), new Vector3( bounds.Maxs.x * 0.6f, bounds.Mins.y * 0.6f, low ),
+					new Vector3( bounds.Mins.x * 0.6f, bounds.Maxs.y * 0.6f, low ), new Vector3( bounds.Mins.x * 0.6f, bounds.Mins.y * 0.6f, low ),
+				];
+			}
+		}
+	}
+
+	/// <summary>A ring of points round the bottom of the hull (boats), or the underside (anything that lands in the sea).</summary>
+	static List<Vector3> Floats( GtaCraft.Kinds kind, BBox bounds )
+	{
+		var z = bounds.Mins.z + (kind == GtaCraft.Kinds.Boat ? bounds.Size.z * 0.25f : bounds.Size.z * 0.2f);
+		var points = new List<Vector3>();
+		foreach ( var fx in new[] { 0.7f, 0.2f, -0.3f, -0.8f } )
+			foreach ( var fy in new[] { 0.6f, -0.6f } )
+			{
+				var x = fx > 0 ? bounds.Maxs.x * fx : bounds.Mins.x * -fx;
+				var y = fy > 0 ? bounds.Maxs.y * fy : bounds.Mins.y * -fy;
+				points.Add( new Vector3( x, y, z ) );
+			}
+		return points;
+	}
+
+	static void Set( object target, string property, object value )
+	{
+		if ( target is null ) return;
+		Game.TypeLibrary.GetType( target.GetType() )?.GetProperty( property )?.SetValue( target, value );
+	}
+
+	protected override void Shutdown() => PrefabBuilder.Destroy( prefab );
+}

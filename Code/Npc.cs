@@ -274,6 +274,15 @@ public sealed class GtaPed : BaseNpc
 	protected override void OnDamaged( IDamageable.DamageEvent e )
 	{
 		GtaWanted.Crime( e.Instigator, GetComponent<GtaCop>().IsValid() ? 2 : 1 );
+
+		// Gang members don't run: they fire back, and call their homies in.
+		if ( GetComponent<GtaGangster>() is { } gangster && e.Instigator.IsValid() && e.Instigator != GameObject )
+		{
+			gangster.Fight( e.Instigator );
+			Say( PainSounds );
+			if ( gangster.Enemy.IsValid() ) { attacker = null; fleeing = false; EndCurrentSchedule(); return; }
+		}
+
 		attacker = e.Instigator;
 		Say( PainSounds );
 		hurt = true;
@@ -295,7 +304,7 @@ public sealed class GtaPed : BaseNpc
 /// <summary>
 /// entities/npcs/gtasa_&lt;ped&gt;.prefab: the ped model with its animation graph, walk speeds and voice.
 /// </summary>
-internal sealed class PedPrefabLoader( string model, string title, bool female ) : ResourceLoader<GtaSaMount>
+internal sealed class PedPrefabLoader( string model, string title, bool female, int gang = -1 ) : ResourceLoader<GtaSaMount>
 {
 	PrefabFile prefab;
 
@@ -372,6 +381,8 @@ internal sealed class PedPrefabLoader( string model, string title, bool female )
 			npc.AnimationGraph = GtaSaMount.ResourcePath( GtaSaMount.GraphPath( model ), ".ag" );
 			npc.SpeechSounds = speech?.Sounds.Select( s => GtaSaMount.ResourcePath( Host.SoundPath( s ), ".vsnd" ) ).ToList() ?? new();
 			npc.PainSounds = pain?.Sounds.Select( s => GtaSaMount.ResourcePath( Host.SoundPath( s ), ".vsnd" ) ).ToList() ?? new();
+
+			if ( gang >= 0 ) go.AddComponent<GtaGangster>().Gang = gang;
 		}
 
 		return prefab = builder.Create();

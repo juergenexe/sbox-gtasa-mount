@@ -29,6 +29,11 @@ public sealed class GtaWeapon : BaseCombatWeapon
 	[Property, Group( "Sounds" )] public List<string> ReloadSounds { get; set; } = new();
 	[Property, Group( "Sounds" )] public List<string> HitSounds { get; set; } = new();
 
+	/// <summary>What the weapon does instead of firing bullets (grenade, molotov, rocket, flame, ...), or null.</summary>
+	[Property] public string Special { get; set; }
+	/// <summary>What a launcher fires (the game's missile); thrown weapons fly as their own model.</summary>
+	[Property] public Model ProjectileModel { get; set; }
+
 	const float FlashTime = 0.05f;
 	readonly List<GameObject> _flashes = new();
 	TimeUntil _flashOff;
@@ -139,9 +144,144 @@ public sealed class GtaWeapon : BaseCombatWeapon
 	/// <summary>Gunfire is heard by NPCs, so peds run from it; a melee swing only carries a short way.</summary>
 	public override void PrimaryAttack()
 	{
+		if ( !string.IsNullOrEmpty( Special ) )
+		{
+			SpecialAttack();
+			return;
+		}
+
 		base.PrimaryAttack();
+		Alarm( UsesAmmo ? 3000f : 300f );
+	}
+
+	void Alarm( float radius )
+	{
 		var npcs = Scene.GetSystem<Sandbox.Npcs.NpcSystem>();
-		npcs?.EmitStimulus( Sandbox.Npcs.StimulusKinds.Gunshot, WorldPosition, GameObject.Root, radius: UsesAmmo ? 3000f : 300f, lifetime: 1.5f );
+		npcs?.EmitStimulus( Sandbox.Npcs.StimulusKinds.Gunshot, WorldPosition, GameObject.Root, radius: radius, lifetime: 1.5f );
+	}
+
+	/// <summary>Satchel charges: the second button sets off the ones you've thrown, like the game's detonator.</summary>
+	public override void SecondaryAttack()
+	{
+		if ( Special == "satchel" ) GtaProjectile.Detonate( Scene, GameObject.Root );
+		else base.SecondaryAttack();
+	}
+
+	/// <summary>Where the holder is aiming: what the aim ray hits, or far along it.</summary>
+	Vector3 AimPoint( out Vector3 from )
+	{
+		var ray = AimRay;
+		from = WorldModel.IsValid() ? WorldModel.WorldPosition : ray.Position + ray.Forward * 30;
+		var tr = Scene.Trace.Ray( ray.Position, ray.Position + ray.Forward * 8000 ).IgnoreGameObjectHierarchy( GameObject.Root ).WithoutTags( "trigger", "debris" ).Run();
+		// Too close (the holder's own shoulder, a wall in the face): straight along the ray instead.
+		return tr.Hit && tr.Distance > 120 ? tr.HitPosition : ray.Position + ray.Forward * 8000;
+	}
+
+	void SpecialAttack()
+	{
+		TakePrimaryAmmo( 1 );
+		var target = AimPoint( out var from );
+		var direction = (target - from).Normal;
+		var attacker = GameObject.Root;
+		var holder = attacker.GetComponent<Rigidbody>()?.Velocity ?? Vector3.Zero;
+
+		switch ( Special )
+		{
+			case "grenade" or "teargas" or "molotov" or "satchel":
+			{
+				var kind = Special switch
+				{
+					"teargas" => GtaProjectile.Kinds.Teargas,
+					"molotov" => GtaProjectile.Kinds.Molotov,
+					"satchel" => GtaProjectile.Kinds.Satchel,
+					_ => GtaProjectile.Kinds.Grenade,
+				};
+				// Lobbed: harder the higher you aim, like the game's throw.
+				var up = Vector3.Up * (220 + MathF.Max( 0, direction.z ) * 300);
+				GtaProjectile.Launch( kind, GtaModel, from + direction * 20 + Vector3.Up * 10, direction.WithZ( direction.z * 0.6f ) * 950 + up + holder * 0.5f, attacker );
+				Effects( from, null );
+				break;
+			}
+
+			case "rocket" or "heatseek":
+			{
+				var rocket = GtaProjectile.Launch( Special == "heatseek" ? GtaProjectile.Kinds.Heatseeker : GtaProjectile.Kinds.Rocket,
+					ProjectileModel ?? GtaModel, from + direction * 60, direction * 1600, attacker );
+				if ( Special == "heatseek" ) rocket.Homing = HeatTarget( from, direction );
+				Effects( from, null );
+				Alarm( 3000 );
+				break;
+			}
+
+			case "flame":
+			{
+				var tr = Scene.Trace.Ray( from, from + direction * 450 ).IgnoreGameObjectHierarchy( attacker ).WithoutTags( "trigger", "debris" ).Run();
+				var end = tr.Hit ? tr.HitPosition : tr.EndPosition;
+				if ( tr.Hit && tr.GameObject.IsValid() ) GtaFire.Ignite( tr.GameObject.Root, attacker );
+				// Where the stream hits the ground, the ground burns for a moment.
+				if ( tr.Hit && tr.Normal.z > 0.6f && sinceGroundFire > 0.6f )
+				{
+					sinceGroundFire = 0;
+					GtaFire.Start( end, attacker, 50, 3 );
+				}
+				Effects( from, end );
+				Alarm( 1500 );
+				break;
+			}
+
+			case "extinguisher":
+			{
+				var tr = Scene.Trace.Ray( from, from + direction * 350 ).IgnoreGameObjectHierarchy( attacker ).WithoutTags( "trigger", "debris" ).Run();
+				GtaFire.Extinguish( Scene, tr.Hit ? tr.HitPosition : tr.EndPosition, 100 );
+				Effects( from, tr.Hit ? tr.HitPosition : tr.EndPosition );
+				break;
+			}
+
+			case "spraycan":
+			{
+				// Spray in the face: it stings a little.
+				var tr = Scene.Trace.Ray( from, from + direction * 150 ).IgnoreGameObjectHierarchy( attacker ).WithoutTags( "trigger", "debris" ).Run();
+				if ( tr.Hit && tr.GameObject.IsValid() && tr.GameObject.Root.GetComponent<GtaPed>() is { } ped )
+					foreach ( var victim in ped.Components.GetAll<Component.IDamageable>().ToList() )
+						victim.OnDamage( new DamageInfo( 1, attacker, GameObject ) { Position = tr.HitPosition, Tags = { "gas" } } );
+				Effects( from, tr.Hit ? tr.HitPosition : tr.EndPosition );
+				break;
+			}
+		}
+	}
+
+	TimeSince sinceGroundFire;
+
+	/// <summary>A heat seeker locks on to the vehicle closest to where it's pointed.</summary>
+	GameObject HeatTarget( Vector3 from, Vector3 direction ) => Scene.GetAllComponents<GtaCarDamage>()
+		.Select( c => c.GameObject )
+		.Where( g => g.WorldPosition.Distance( from ) < 6000 && Vector3.Dot( (g.WorldPosition - from).Normal, direction ) > 0.9f )
+		.OrderByDescending( g => Vector3.Dot( (g.WorldPosition - from).Normal, direction ) )
+		.FirstOrDefault();
+
+	/// <summary>The sound (and for sprays, the stream) of a special attack, everywhere.</summary>
+	[Rpc.Broadcast]
+	void Effects( Vector3 from, Vector3? to )
+	{
+		if ( ShotSounds.Count > 0 ) Play( ShotSounds, from );
+		// No sound of the game's own picked out for these yet: Sandbox's launcher and grenade pin.
+		else if ( (Special is "rocket" or "heatseek" ? "weapons/rpg/sounds/rpg_shoot.sound" : to is null ? "weapons/grenade/sounds/grenade_pin_pull.sound" : null) is { } fallback )
+		{
+			var sound = Sound.Play( fallback, from );
+			if ( sound.IsValid() ) sound.Volume = 0.8f;
+		}
+		if ( to is not { } end ) return;
+
+		if ( Special == "flame" )
+		{
+			// A run of flame along the stream: the engine's fire, briefly, at points from the nozzle out.
+			for ( var i = 1; i <= 3; i++ )
+				GtaBlast.Flame( Scene, Vector3.Lerp( from, end, i / 3f + Random.Shared.Float( -0.1f, 0.1f ) ) );
+		}
+		else
+		{
+			GtaBlast.Smoke( Scene, Vector3.Lerp( from, end, 0.7f ), 0.25f );
+		}
 	}
 
 	protected override void OnShootEffects( ShotEffect shot )
@@ -265,6 +405,10 @@ internal sealed record GtaWeaponSounds( int[] Shots, int Tail = -1, int Empty = 
 		["chnsaw"] = new( [88], Hits: [57] ),
 	};
 
+	/// <summary>One of a weapon's shot sounds, or null.</summary>
+	public static string Shot( string model ) =>
+		ByModel.TryGetValue( model ?? "", out var s ) && s.Shots.Length > 0 ? VehicleSoundBanks.Path( Bank, Random.Shared.FromArray( s.Shots ) ) : null;
+
 	public static void Apply( GtaWeapon weapon, string model )
 	{
 		if ( !ByModel.TryGetValue( model, out var s ) ) return;
@@ -278,9 +422,12 @@ internal sealed record GtaWeaponSounds( int[] Shots, int Tail = -1, int Empty = 
 }
 
 /// <summary>How each GTA weapon model behaves. Stats are tuned to feel like the game, not read from it.</summary>
-internal sealed record GtaWeaponStats( string Model, string Title, string Hold, float Damage, int Pellets, float Delay, int Clip, bool Automatic, float Range, float Reload )
+internal sealed record GtaWeaponStats( string Model, string Title, string Hold, float Damage, int Pellets, float Delay, int Clip, bool Automatic, float Range, float Reload, string Special = null )
 {
-	public bool Melee => Clip == 0;
+	public bool Melee => Clip == 0 && Special is null;
+
+	/// <summary>Thrown by hand, one at a time, with no clip: grenades, tear gas, molotovs, satchel charges.</summary>
+	public bool Thrown => Special is "grenade" or "teargas" or "molotov" or "satchel";
 
 	/// <summary>The Sandbox view model whose arms hold this weapon in first person.</summary>
 	public string ViewModel => Model switch
@@ -288,6 +435,8 @@ internal sealed record GtaWeaponStats( string Model, string Title, string Hold, 
 		"brassknuckle" => "weapons/fists/fists_vm.prefab",
 		"silenced" => "weapons/usp/usp_vm.prefab",
 		"cuntgun" or "sniper" => "weapons/sniper/sniper_vm.prefab",
+		"rocketla" or "heatseek" => "weapons/rpg/rpg_vm.prefab",
+		_ when Thrown => "weapons/grenade/grenade_vm.prefab",
 		_ => Hold switch
 		{
 			"pistol" => "weapons/colt1911/colt1911_vm.prefab",
@@ -309,6 +458,18 @@ internal sealed record GtaWeaponStats( string Model, string Title, string Hold, 
 		new( "poolcue", "Pool Cue", "melee", 20, 1, 0.8f, 0, false, 80, 0 ),
 		new( "katana", "Katana", "melee", 50, 1, 0.7f, 0, false, 80, 0 ),
 		new( "chnsaw", "Chainsaw", "melee", 12, 1, 0.08f, 0, true, 64, 0 ),
+		new( "gun_dildo1", "Purple Dildo", "melee", 8, 1, 0.6f, 0, false, 64, 0 ),
+		new( "gun_dildo2", "Dildo", "melee", 8, 1, 0.6f, 0, false, 64, 0 ),
+		new( "gun_vibe1", "Vibrator", "melee", 8, 1, 0.6f, 0, false, 64, 0 ),
+		new( "gun_vibe2", "Silver Vibrator", "melee", 8, 1, 0.6f, 0, false, 64, 0 ),
+		new( "flowera", "Flowers", "melee", 4, 1, 0.6f, 0, false, 64, 0 ),
+		new( "gun_cane", "Cane", "melee", 12, 1, 0.7f, 0, false, 72, 0 ),
+
+		// Thrown: Clip is how many you get.
+		new( "grenade", "Grenade", "thrown", 0, 1, 1.0f, 8, false, 0, 0, "grenade" ),
+		new( "teargas", "Tear Gas", "thrown", 0, 1, 1.0f, 8, false, 0, 0, "teargas" ),
+		new( "molotov", "Molotov Cocktail", "thrown", 0, 1, 1.0f, 8, false, 0, 0, "molotov" ),
+		new( "satchel", "Satchel Charge", "thrown", 0, 1, 1.0f, 5, false, 0, 0, "satchel" ),
 
 		new( "colt45", "9mm", "pistol", 25, 1, 0.3f, 17, false, 3000, 1.2f ),
 		new( "silenced", "Silenced 9mm", "pistol", 40, 1, 0.35f, 17, false, 3000, 1.2f ),
@@ -327,6 +488,12 @@ internal sealed record GtaWeaponStats( string Model, string Title, string Hold, 
 		new( "cuntgun", "Country Rifle", "rifle", 75, 1, 1.0f, 1, false, 8000, 1f ),
 		new( "sniper", "Sniper Rifle", "rifle", 125, 1, 1.2f, 1, false, 12000, 1.2f ),
 		new( "minigun", "Minigun", "rifle", 40, 1, 0.05f, 500, true, 5000, 3f ),
+
+		new( "rocketla", "Rocket Launcher", "rifle", 0, 1, 1.0f, 1, false, 0, 2.5f, "rocket" ),
+		new( "heatseek", "Heat-Seeking Rocket Launcher", "rifle", 0, 1, 1.0f, 1, false, 0, 2.5f, "heatseek" ),
+		new( "flame", "Flamethrower", "rifle", 0, 1, 0.08f, 500, true, 0, 3f, "flame" ),
+		new( "fire_ex", "Fire Extinguisher", "rifle", 0, 1, 0.08f, 500, true, 0, 3f, "extinguisher" ),
+		new( "spraycan", "Spraycan", "pistol", 0, 1, 0.08f, 500, true, 0, 2f, "spraycan" ),
 	];
 }
 
@@ -367,6 +534,10 @@ internal sealed class WeaponPrefabLoader( GtaWeaponStats stats ) : ResourceLoade
 			var weapon = go.AddComponent<GtaWeapon>();
 			weapon.GtaModel = model;
 			weapon.GtaName = stats.Model;
+			weapon.Special = stats.Special;
+			// Rockets fly as the game's missile model; anything thrown flies as itself.
+			if ( stats.Special is "rocket" or "heatseek" )
+				weapon.ProjectileModel = await Host.GetByPath( GtaSaMount.ResourcePath( "weapons/missile", ".vmdl" ) )?.GetOrCreate() as Model;
 			weapon.DisplayName = stats.Title;
 			weapon.HoldType = stats.Hold;
 			weapon.HoldBone = "hold_r";
@@ -390,6 +561,12 @@ internal sealed class WeaponPrefabLoader( GtaWeaponStats stats ) : ResourceLoade
 			{
 				weapon.UsesAmmo = false;
 				weapon.UsesClips = false;
+			}
+			else if ( stats.Thrown )
+			{
+				weapon.UsesAmmo = true;
+				weapon.UsesClips = false;
+				weapon.StartingAmmo = stats.Clip;
 			}
 			else
 			{

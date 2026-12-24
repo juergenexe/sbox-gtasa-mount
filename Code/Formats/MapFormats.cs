@@ -271,3 +271,43 @@ public static class WaterFile
 		return result;
 	}
 }
+
+/// <summary>
+/// The "enex" sections of the .ipl files: the game's doors between the streets and its interiors. Each marker is a
+/// box you walk into, and where you're put when you come out of it. Markers with the same name are the two (or
+/// more) ends of one door: a shop's interior has one marker, each of its branches in the street another.
+/// Line: x, y, z, angle, width, depth, 8, out x, out y, out z, out angle, interior, flags, "name", sky, peds, open, close
+/// </summary>
+public static class EnexFile
+{
+	public readonly record struct Marker( string Name, RwVec3 Position, float Angle, float Width, float Depth, RwVec3 Out, float OutAngle, int Interior, int Flags, int Open, int Close );
+
+	public static List<Marker> Parse( string text )
+	{
+		var markers = new List<Marker>();
+		var inside = false;
+		foreach ( var raw in text.Split( '\n' ) )
+		{
+			var line = raw.Trim();
+			if ( line.Equals( "enex", StringComparison.OrdinalIgnoreCase ) ) { inside = true; continue; }
+			if ( line.Equals( "end", StringComparison.OrdinalIgnoreCase ) ) { inside = false; continue; }
+			if ( !inside || line.Length == 0 || line.StartsWith( '#' ) ) continue;
+
+			var quote = line.IndexOf( '"' );
+			var close = quote < 0 ? -1 : line.IndexOf( '"', quote + 1 );
+			if ( close < 0 ) continue;
+			var name = line[(quote + 1)..close];
+			var before = line[..quote].Split( ',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries );
+			var after = line[(close + 1)..].Split( ',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries );
+			if ( before.Length < 13 || name.Length == 0 ) continue;
+
+			float F( string v ) => float.TryParse( v, NumberStyles.Float, CultureInfo.InvariantCulture, out var f ) ? f : 0;
+			int I( string v ) => (int)F( v );
+			markers.Add( new Marker( name,
+				new RwVec3( F( before[0] ), F( before[1] ), F( before[2] ) ), F( before[3] ), F( before[4] ), F( before[5] ),
+				new RwVec3( F( before[7] ), F( before[8] ), F( before[9] ) ), F( before[10] ), I( before[11] ), I( before[12] ),
+				after.Length > 2 ? I( after[2] ) : 0, after.Length > 3 ? I( after[3] ) : 24 ) );
+		}
+		return markers;
+	}
+}

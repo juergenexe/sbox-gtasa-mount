@@ -220,7 +220,7 @@ public sealed class GtaSaMount : BaseGameMount
 		// Mounting again starts over: lookups cached while nothing was indexed would otherwise stay "not found".
 		_content.Clear(); _models.Clear(); _modelsById.Clear(); _txdParents.Clear(); _ifpSources.Clear(); _moveNames.Clear();
 		_txds.Clear(); _textures.Clear(); _materials.Clear(); _ifps.Clear(); _rigs.Clear(); _moves.Clear();
-		_timeCycle = null; _fontWidths = null; _gxt = null; _zones = null; _paths = null; _trafficCars = null; _civilians = null; _turf = null; _carCols = null; _pickups = null; _popCycle = null; _zoneTypes = null; _cities = null;
+		_timeCycle = null; _fontWidths = null; _gxt = null; _zones = null; _paths = null; _trafficCars = null; _civilians = null; _turf = null; _carCols = null; _pickups = null; _popCycle = null; _zoneTypes = null; _cities = null; _interiors = null; _enex = null;
 
 		IndexArchives();
 		IndexLooseFiles();
@@ -511,10 +511,20 @@ public sealed class GtaSaMount : BaseGameMount
 		add( ResourceType.Model, $"vehicles/{model}/wheel", new GtaModelLoader( wheelSource, wheelDef.Txd, wheelDef, VehiclePart.Wheel ) );
 		add( ResourceType.Model, $"vehicles/{model}/rigged", new RiggedVehicleLoader( source, def, wheelSource, wheelDef ) );
 
-		if ( def.VehicleType is not ("car" or "mtruck" or "quad") ) return;
-
 		_handling.TryGetValue( def.HandlingId ?? model, out var handling );
 		var title = string.IsNullOrEmpty( def.GameName ) ? model : $"{char.ToUpperInvariant( model[0] )}{model[1..]}";
+
+		// Bikes, bicycles, boats, helicopters and planes drive with their own controls (see GtaCraft).
+		if ( def.VehicleType is "bike" or "bmx" or "boat" or "heli" or "plane" )
+		{
+			var craft = new CraftPrefabLoader( model, title, source, def, handling );
+			craft.Tags.Add( "item" );
+			add( ResourceType.PrefabFile, $"entities/vehicles/gtasa_{model}.prefab", craft );
+			return;
+		}
+
+		if ( def.VehicleType is not ("car" or "mtruck" or "quad") ) return;
+
 		var prefab = new VehiclePrefabLoader( model, title, source, def, handling );
 		prefab.Tags.Add( "item" );
 		add( ResourceType.PrefabFile, $"entities/vehicles/gtasa_{model}.prefab", prefab );
@@ -557,7 +567,9 @@ public sealed class GtaSaMount : BaseGameMount
 
 		var female = IsFemale( model, def );
 		var title = $"{model} ({def.PedType?.ToLowerInvariant() ?? "ped"})";
-		var prefab = new PedPrefabLoader( model, title, female );
+		// GANG1 to GANG10 in peds.ide: the game's gangs 0 to 9.
+		var gang = def.PedType is { Length: > 4 } t && t.StartsWith( "GANG", StringComparison.OrdinalIgnoreCase ) && int.TryParse( t[4..], out var n ) ? n - 1 : -1;
+		var prefab = new PedPrefabLoader( model, title, female, gang );
 		prefab.Tags.Add( "npc" );
 		add( ResourceType.PrefabFile, $"entities/npcs/gtasa_{model}.prefab", prefab );
 	}
@@ -738,7 +750,39 @@ public sealed class GtaSaMount : BaseGameMount
 	/// Every placed object outside interiors, with its definition. Low-detail stand-ins are left out.
 	/// <paramref name="region"/> is a folder under data/maps (la, sf, vegas, country), or null for all.
 	/// </summary>
-	internal List<(IplInstance Inst, IdeFile.ModelDef Def)> Placements( string region )
+	internal List<(IplInstance Inst, IdeFile.ModelDef Def)> Placements( string region ) =>
+		Placements( region, interior => interior == 0 || interior == 13 );
+
+	Dictionary<int, List<(IplInstance Inst, IdeFile.ModelDef Def)>> _interiors;
+
+	/// <summary>The objects of one of the game's interiors (1 to 18: shops, houses, the police stations, ...).</summary>
+	internal List<(IplInstance Inst, IdeFile.ModelDef Def)> InteriorPlacements( int interior )
+	{
+		_interiors ??= Placements( null, i => i != 0 && i != 13 )
+			.GroupBy( p => p.Inst.Interior & 0xFF ).ToDictionary( g => g.Key, g => g.ToList() );
+		return _interiors.TryGetValue( interior, out var list ) ? list : new();
+	}
+
+	List<EnexFile.Marker> _enex;
+
+	/// <summary>The game's entrances and exits (the "enex" lines of the .ipl files): doors between the streets and interiors.</summary>
+	internal List<EnexFile.Marker> Entrances
+	{
+		get
+		{
+			if ( _enex is not null ) return _enex;
+			_enex = new();
+			foreach ( var (rel, actual) in _files )
+			{
+				if ( !rel.StartsWith( "data/maps/", StringComparison.OrdinalIgnoreCase ) || !rel.EndsWith( ".ipl", StringComparison.OrdinalIgnoreCase ) ) continue;
+				try { _enex.AddRange( EnexFile.Parse( ReadText( actual ) ) ); }
+				catch ( Exception e ) { Log.Warning( $"[gtasa] {rel}: {e.Message}" ); }
+			}
+			return _enex;
+		}
+	}
+
+	List<(IplInstance Inst, IdeFile.ModelDef Def)> Placements( string region, Func<int, bool> interiors )
 	{
 		// Text placement files, by area name (e.g. "lae"), with their region.
 		var texts = new Dictionary<string, (string Region, List<IplInstance> Insts)>( StringComparer.OrdinalIgnoreCase );
@@ -776,8 +820,7 @@ public sealed class GtaSaMount : BaseGameMount
 		{
 			if ( region is not null && fileRegion != region ) return;
 			// Only the low byte is the interior; the bits above it are flags (1024 marks a lot of the terrain).
-			var interior = inst.Interior & 0xFF;
-			if ( interior != 0 && interior != 13 ) return;
+			if ( !interiors( inst.Interior & 0xFF ) ) return;
 
 			IdeFile.ModelDef def = null;
 			if ( inst.Model is not null ) _models.TryGetValue( inst.Model, out def );

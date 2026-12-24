@@ -131,6 +131,10 @@ public sealed partial class GtaPlayerBody
 				"brassknuckle" => ("none", "fists"),
 				"knifecur" => ("onehand", "knife"),
 				"chnsaw" => ("twohand", "chainsaw"),
+				"grenade" or "teargas" or "molotov" or "satchel" => ("onehand", "grenade"),
+				"rocketla" or "heatseek" => ("twohand", "rocket"),
+				"flame" or "fire_ex" => ("twohand", "flame"),
+				"spraycan" => ("onehand", "spraycan"),
 				_ => ("onehand", "bat"),
 			};
 		}
@@ -185,7 +189,7 @@ public sealed partial class GtaPlayerBody
 			// Aiming with the right mouse; firing raises the gun too, and it stays up a moment after.
 			// Melee weapons are only up for the swing.
 			aiming = gun != "none" && (Melee( gun ) ? firing || sinceFired < 0.35f : Input.Down( "attack2" ) || DebugAim || firing || reloading || sinceFired < 0.6f);
-			if ( aiming && !Melee( gun ) && !ArmAimed ) PointGun( weapon );
+			if ( aiming && !Melee( gun ) && gun != "grenade" && !ArmAimed ) PointGun( weapon );
 			else
 			{
 				aimTurn = ArmAimed && aiming ? MathX.Lerp( aimTurn, 0, MathF.Min( 1, Time.Delta * 6 ) ) : 0;
@@ -245,7 +249,7 @@ public sealed partial class GtaPlayerBody
 	}
 
 	/// <summary>One-handed guns are aimed with the arm, like the game's pistols, SMGs and sawn-off.</summary>
-	bool ArmAimed => hold == "onehand" && !Melee( gun );
+	bool ArmAimed => hold == "onehand" && !Melee( gun ) && gun != "grenade";
 
 	/// <summary>Where the crosshair is: what the camera looks at, or straight along his aim for other players.</summary>
 	Vector3 AimPoint()

@@ -1,0 +1,157 @@
+using GtaSa.Formats;
+
+namespace GtaSa;
+
+/// <summary>
+/// The game's doors into its interiors: shops, bars, the police stations, Ammu-Nation, the gyms and the rest. Walk
+/// into a yellow arrow in the street and you're inside (the game keeps its interiors off on their own, mostly high
+/// above the map); walk into the one by the door inside and you're back out where you came in.
+///
+/// An interior is only built while someone is in it, on their own machine: several of the game's interiors share
+/// the same space, told apart only by their number.
+/// </summary>
+public sealed class GtaInteriors : Component
+{
+	/// <summary>The interior the local player is in (the game's number), or 0 out in the streets.</summary>
+	public static int Current { get; private set; }
+
+	GtaSaMount mount;
+	List<EnexFile.Marker> markers = new();
+	readonly List<GameObject> arrows = new();
+	readonly List<Model> keep = new();
+	GameObject built;
+	EnexFile.Marker? cameFrom;
+	TimeSince sinceMoved;
+
+	protected override void OnStart()
+	{
+		Current = 0;
+		mount = Sandbox.Mounting.Directory.Get( GtaSaMount.MountIdent ) as GtaSaMount;
+		if ( mount is null ) return;
+
+		// Only doors that lead somewhere: a name with a marker on each side, and the far side has something built.
+		var all = mount.Entrances.Where( m => m.Name.Length > 0 ).ToList();
+		markers = all.Where( m => all.Any( o => o.Name == m.Name && o.Interior != m.Interior ) ).ToList();
+
+		foreach ( var marker in markers.Where( m => m.Interior == 0 ) )
+			arrows.Add( Arrow( marker ) );
+	}
+
+	protected override void OnDestroy()
+	{
+		Current = 0;
+		built?.Destroy();
+	}
+
+	/// <summary>The yellow arrow that marks a door, turning slowly over the spot.</summary>
+	GameObject Arrow( EnexFile.Marker marker )
+	{
+		var go = new GameObject( GameObject, true, $"enex {marker.Name}" );
+		go.Flags |= GameObjectFlags.NotNetworked;
+		go.WorldPosition = GtaConvert.Position( marker.Position ) + Vector3.Up * 40;
+		var renderer = go.AddComponent<ModelRenderer>();
+		renderer.Model = Model.Load( "models/arrow.vmdl" );
+		renderer.Tint = new Color( 1f, 0.85f, 0.1f );
+		renderer.RenderType = ModelRenderer.ShadowRenderType.Off;
+		go.WorldScale = 0.4f;
+		return go;
+	}
+
+	protected override void OnUpdate()
+	{
+		// Turning, nose down, like the game's.
+		var spin = Rotation.FromYaw( Time.Now * 90 ) * Rotation.FromPitch( 90 );
+		foreach ( var arrow in arrows )
+			if ( arrow.IsValid() ) arrow.Enabled = Current == 0;
+		if ( Current == 0 )
+			foreach ( var arrow in arrows )
+				if ( arrow.IsValid() ) arrow.WorldRotation = spin;
+
+		var player = Scene.GetAllComponents<PlayerController>().FirstOrDefault( p => !p.IsProxy );
+		if ( !player.IsValid() || sinceMoved < 1.5f ) return;
+		if ( player.GameObject.GetComponentInParent<BaseChair>() is not null ) return;
+
+		var at = GtaConvert.ToGta( player.WorldPosition );
+		foreach ( var marker in markers )
+		{
+			if ( marker.Interior != Current || !Touching( marker, at ) || !Open( marker ) ) continue;
+			Use( marker, player );
+			return;
+		}
+	}
+
+	/// <summary>Inside the marker's box (turned by its angle), near its floor.</summary>
+	static bool Touching( EnexFile.Marker marker, RwVec3 at )
+	{
+		var dx = at.X - marker.Position.X;
+		var dy = at.Y - marker.Position.Y;
+		if ( MathF.Abs( at.Z - marker.Position.Z ) > 2.5f ) return false;
+		var a = -marker.Angle.DegreeToRadian();
+		var lx = dx * MathF.Cos( a ) - dy * MathF.Sin( a );
+		var ly = dx * MathF.Sin( a ) + dy * MathF.Cos( a );
+		return MathF.Abs( lx ) <= MathF.Max( marker.Width, 1.2f ) * 0.5f && MathF.Abs( ly ) <= MathF.Max( marker.Depth, 1.2f ) * 0.5f;
+	}
+
+	/// <summary>Some places keep hours (open to close, in game hours; 0 to 24 is always).</summary>
+	static bool Open( EnexFile.Marker marker )
+	{
+		if ( marker.Open == marker.Close || (marker.Open == 0 && marker.Close >= 24) ) return true;
+		var hour = GtaTimeCycle.Current?.Hour ?? 12;
+		return marker.Open < marker.Close ? hour >= marker.Open && hour < marker.Close : hour >= marker.Open || hour < marker.Close;
+	}
+
+	void Use( EnexFile.Marker marker, PlayerController player )
+	{
+		EnexFile.Marker target;
+		if ( marker.Interior == 0 )
+		{
+			// In from the street: to the interior's side of the door, remembering which door it was.
+			if ( markers.FirstOrDefault( o => o.Name == marker.Name && o.Interior != 0 ) is not { Name: not null } inside ) return;
+			cameFrom = marker;
+			target = inside;
+		}
+		else if ( cameFrom is { } back && back.Name == marker.Name )
+		{
+			// Back out the door you came in by.
+			target = back;
+		}
+		else
+		{
+			// Some other way in (spawned inside, or a door between interiors): the nearest of its other ends.
+			var others = markers.Where( o => o.Name == marker.Name && o.Interior != marker.Interior ).ToList();
+			if ( others.Count == 0 ) return;
+			target = others.OrderBy( o => o.Interior == 0 ? 0 : 1 ).First();
+		}
+
+		Show( target.Interior );
+		Move( player, target );
+		if ( target.Interior == 0 ) cameFrom = null;
+	}
+
+	/// <summary>Build the interior about to be entered, and pull down the one being left.</summary>
+	void Show( int interior )
+	{
+		if ( interior == Current ) return;
+		built?.Destroy();
+		built = null;
+		keep.Clear();
+		Current = interior;
+		if ( interior == 0 || mount is null ) return;
+
+		var placements = mount.InteriorPlacements( interior );
+		if ( placements.Count == 0 ) return;
+		built = new MapBuilder( mount, $"{GtaSaMount.MountIdent}/interiors/{interior}", null, keep ).BuildPart( $"interior_{interior}", placements );
+		built.Flags |= GameObjectFlags.NotNetworked | GameObjectFlags.NotSaved;
+		built.SetParent( GameObject, true );
+	}
+
+	void Move( PlayerController player, EnexFile.Marker target )
+	{
+		sinceMoved = 0;
+		player.WorldPosition = GtaConvert.Position( target.Out ) + Vector3.Up * 8;
+		if ( player.Body is { } body ) body.Velocity = 0;
+		// The game's angles are headings from north, which is s&box's yaw from +x.
+		player.EyeAngles = new Angles( 0, target.OutAngle, 0 );
+		player.WorldRotation = Rotation.FromYaw( target.OutAngle );
+	}
+}

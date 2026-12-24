@@ -71,7 +71,8 @@ public static class IdeFile
 				continue;
 			}
 
-			var p = line.Split( ',', StringSplitOptions.TrimEntries );
+			// The game reads these with whitespace and commas alike (dodo's line misses a comma).
+			var p = line.Split( [',', ' ', '\t'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries );
 
 			if ( section == "txdp" )
 			{
@@ -111,7 +112,7 @@ public static class IdeFile
 			{
 				Time = time,
 				PedType = section == "peds" && p.Length > 3 ? p[3] : null,
-				AnimGroup = section == "peds" && p.Length > 5 ? p[5] : null,
+				AnimGroup = section == "peds" && p.Length > 5 ? p[5] : section == "cars" && p.Length > 6 ? p[6].ToLowerInvariant() : null,
 				Voice = section == "peds" && p.Length > 12 ? p[12] : null,
 				VehicleType = section == "cars" && p.Length > 3 ? p[3].ToLowerInvariant() : null,
 				HandlingId = section == "cars" && p.Length > 4 ? p[4] : null,

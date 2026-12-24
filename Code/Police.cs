@@ -315,17 +315,25 @@ public sealed class GtaCop : Component
 		if ( held == weapon ) return;
 		held = weapon;
 		gun?.Destroy();
-		gun = null;
+		gun = InHand( this, weapon );
+	}
 
-		var renderer = GetComponent<SkinnedModelRenderer>();
+	/// <summary>A weapon model (by the game's name) in a ped's right hand, or null.</summary>
+	internal static GameObject InHand( Component ped, string weapon )
+	{
+		var renderer = ped.GetComponentInChildren<SkinnedModelRenderer>();
 		var mount = Sandbox.Mounting.Directory.Get( GtaSaMount.MountIdent ) as GtaSaMount;
-		if ( renderer?.Model is null || mount?.ModelPath( weapon ) is not { } path || Model.Load( path ) is not { IsError: false } model ) return;
+		if ( weapon is null || renderer?.Model is null || mount?.ModelPath( weapon ) is not { } path || Model.Load( path ) is not { IsError: false } model ) return null;
 
 		var hand = renderer.Model.Bones.AllBones.FirstOrDefault( b => b.Name.Contains( "R Hand", StringComparison.OrdinalIgnoreCase ) || b.Name.Contains( "r_hand", StringComparison.OrdinalIgnoreCase ) );
-		if ( hand is null || renderer.GetBoneObject( hand.Name ) is not { } bone ) return;
+		if ( hand is null ) return null;
+		renderer.CreateBoneObjects = true; // only armed peds pay for bone objects
+		if ( renderer.GetBoneObject( hand.Name ) is not { } bone ) return null;
 
-		gun = new GameObject( bone, true, "cop " + weapon ) { LocalPosition = new Vector3( 4, 0, 0 ), LocalRotation = Rotation.FromYaw( 90 ) };
+		var gun = new GameObject( bone, true, "held " + weapon ) { LocalPosition = new Vector3( 4, 0, 0 ), LocalRotation = Rotation.FromYaw( 90 ) };
 		gun.AddComponent<ModelRenderer>().Model = model;
+		if ( weapon != "nitestick" ) gun.AddComponent<GtaHeldGun>().Ped = ped.GameObject;
+		return gun;
 	}
 
 	protected override void OnUpdate()
@@ -393,5 +401,21 @@ public sealed class GtaCop : Component
 		if ( file is null ) return;
 		var sound = Sound.PlayFile( file );
 		if ( sound.IsValid() ) sound.Position = from;
+	}
+}
+
+/// <summary>
+/// Keeps a ped's gun pointing the way the ped faces, barrel out of the fist. The peds have no aiming
+/// animations, so following the hand's own rotation buries the gun in the hip.
+/// </summary>
+public sealed class GtaHeldGun : Component
+{
+	public GameObject Ped { get; set; }
+
+	protected override void OnPreRender()
+	{
+		if ( !Ped.IsValid() ) return;
+		// The game's weapon models lie along -Y.
+		WorldRotation = Rotation.LookAt( Ped.WorldRotation.Forward ) * Rotation.FromYaw( 90 );
 	}
 }
