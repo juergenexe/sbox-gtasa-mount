@@ -12,7 +12,7 @@ namespace GtaSa;
 /// <item>Planes: W/S throttle, Space/Ctrl pull up and push down, A/D bank and turn; they need speed to fly.</item>
 /// </list>
 /// </summary>
-public sealed class GtaCraft : Component
+public sealed class GtaCraft : Component, Component.ICollisionListener
 {
 	public enum Kinds { Bike, Bmx, Boat, Heli, Plane }
 
@@ -230,20 +230,39 @@ public sealed class GtaCraft : Component
 		return wet / (float)Floats.Count;
 	}
 
+	float waterSpeed;
+
+	/// <summary>A boat that runs into something loses most of its way.</summary>
+	void Component.ICollisionListener.OnCollisionStart( Collision collision )
+	{
+		if ( Kind != Kinds.Boat || collision.Other.GameObject?.Tags.Has( "water" ) == true ) return;
+		var into = -Vector3.Dot( collision.Contact.Normal, WorldRotation.Forward );
+		if ( into > 0.3f ) waterSpeed *= 1 - into * 0.8f;
+	}
+
 	void Sail( float floating, float mass, float dt )
 	{
-		if ( floating <= 0 ) return;
+		if ( floating <= 0 ) { waterSpeed = Vector3.Dot( body.Velocity, WorldRotation.Forward ); return; }
 		var forward = WorldRotation.Forward.WithZ( 0 ).Normal;
 		var right = WorldRotation.Right.WithZ( 0 ).Normal;
 		var velocity = body.Velocity;
 		var speed = Vector3.Dot( velocity, forward );
 
-		// The propeller pushes from the stern; the hull won't slide sideways much.
-		if ( MathF.Abs( Throttle ) > 0.05f && MathF.Abs( speed ) < (Throttle < 0 ? MaxSpeed * 0.3f : MaxSpeed) )
-			body.ApplyImpulse( forward * Throttle * Acceleration * mass * floating * dt );
-		// The engine's water volumes drag anything in them to a crawl; a planing hull doesn't feel that.
-		if ( speed > 0 ) body.ApplyImpulse( forward * speed * mass * floating * 0.95f * dt );
-		body.ApplyImpulse( -right * Vector3.Dot( velocity, right ) * mass * 0.8f * floating * dt );
+		// The engine's water volumes drag bodies in them by an amount that depends on the hull, so some boats
+		// crawled and others ran away. The boat keeps its own speed through the water instead (thrust against a
+		// drag that tops out at its top speed) and that's what it moves at; bumping into things still slows it.
+		var top = Throttle < 0 ? MaxSpeed * 0.3f : MaxSpeed;
+		// Strong off the line, easing off as the hull nears its top speed.
+		var thrust = Throttle * Acceleration * 2.2f;
+		var fraction = waterSpeed / MathF.Max( top, 1 );
+		var drag = MathF.Sign( waterSpeed ) * fraction * fraction * Acceleration * 2.2f;
+		waterSpeed += (thrust - drag) * dt * floating;
+		if ( MathF.Abs( Throttle ) <= 0.05f ) waterSpeed = waterSpeed.LerpTo( 0, dt * 0.3f * floating );
+
+		// The hull won't slide sideways much; up and down is the water's business.
+		var sideways = Vector3.Dot( velocity, right ) * (1 - MathF.Min( 1, dt * 4 * floating ));
+		body.Velocity = forward * waterSpeed + right * sideways + Vector3.Up * velocity.z;
+		speed = waterSpeed;
 
 		// The rudder turns it, more the faster it goes (and backwards when reversing).
 		var yawRate = -Steer * 1.6f * Math.Clamp( speed / 400, -1f, 1f );
@@ -252,9 +271,12 @@ public sealed class GtaCraft : Component
 		// The bow rises at speed, and the hull settles level otherwise.
 		var heading = WorldRotation.Angles();
 		var trim = Rotation.From( -6 * SpeedFraction, heading.yaw, -Steer * 8 * SpeedFraction );
+		// Eased there directly: the tall ones (the Marquis' mast) would roll over against a torque.
+		var moving = body.Velocity;
 		var spin = body.AngularVelocity.z;
-		Steady( trim, 2, dt );
-		body.AngularVelocity = body.AngularVelocity.WithZ( spin );
+		WorldRotation = Rotation.Slerp( WorldRotation, trim, MathF.Min( 1, dt * 3 * floating ) );
+		body.Velocity = moving;
+		body.AngularVelocity = Vector3.Up * spin;
 	}
 
 	// ------------------------------------------------------------------ air
@@ -409,7 +431,7 @@ internal sealed class CraftPrefabLoader( string model, string title, ContentRef 
 				GtaCraft.Kinds.Plane => 14 * GtaConvert.Scale,
 				GtaCraft.Kinds.Bmx => 3 * GtaConvert.Scale,
 				// Boats' figures are on a smaller scale than the road vehicles' (the Speeder's is 2.5).
-				GtaCraft.Kinds.Boat => MathF.Max( handling?.EngineAcceleration ?? 2, 0.7f ) * GtaConvert.Scale * 2.5f,
+				GtaCraft.Kinds.Boat => MathF.Max( handling?.EngineAcceleration ?? 2, 1.4f ) * GtaConvert.Scale * 2.5f,
 				_ => MathF.Max( handling?.EngineAcceleration ?? 8, 4 ) * GtaConvert.Scale * 0.3f,
 			};
 			craft.SteeringLock = handling?.SteeringLock > 0 ? handling.SteeringLock : 35;
@@ -466,7 +488,8 @@ internal sealed class CraftPrefabLoader( string model, string title, ContentRef 
 	/// <summary>A ring of points round the bottom of the hull (boats), or the underside (anything that lands in the sea).</summary>
 	static List<Vector3> Floats( GtaCraft.Kinds kind, BBox bounds )
 	{
-		var z = bounds.Mins.z + (kind == GtaCraft.Kinds.Boat ? bounds.Size.z * 0.25f : bounds.Size.z * 0.2f);
+		// Low in the hull (a mast or a cabin roof shouldn't lift the waterline).
+		var z = bounds.Mins.z + MathF.Min( bounds.Size.z * (kind == GtaCraft.Kinds.Boat ? 0.25f : 0.2f), 60 );
 		var points = new List<Vector3>();
 		foreach ( var fx in new[] { 0.7f, 0.2f, -0.3f, -0.8f } )
 			foreach ( var fy in new[] { 0.6f, -0.6f } )
