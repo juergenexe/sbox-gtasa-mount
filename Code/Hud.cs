@@ -96,9 +96,15 @@ public sealed partial class GtaHud : Component
 		var assets = GtaHudAssets.Get();
 		if ( assets?.Pricedown is null ) return;
 
+		// "Wasted" and "busted" show the moment they happen, even while the rest of the HUD is down for the
+		// death camera.
 		FindPlayer();
-		if ( _player is null ) return;
-		if ( Get<bool>( _player, _playerType, "WantsHideHud" ) ) return;
+		if ( _player is null || Get<bool>( _player, _playerType, "WantsHideHud" ) )
+		{
+			if ( Classic ) DrawMessage( camera.Hud, assets, Screen.Size, Screen.Size.y / 448f );
+			else DrawMessageHd( camera.Hud, Screen.Size );
+			return;
+		}
 		HideSandboxHud();
 
 		var hud = camera.Hud;
@@ -412,6 +418,7 @@ public sealed partial class GtaHud : Component
 		var u = (east * MathF.Cos( heading ) - north * MathF.Sin( heading )) / range;
 		var v = -(east * MathF.Sin( heading ) + north * MathF.Cos( heading )) / range;
 		var offset = new Vector2( u, v );
+		if ( icon is not null && offset.Length > 1 ) return; // places only show nearby
 		if ( offset.Length > 1 ) offset = offset.Normal; // GTA pins far blips to the rim
 		var p = center + offset * radius;
 

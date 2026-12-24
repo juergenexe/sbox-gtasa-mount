@@ -36,11 +36,40 @@ public sealed class GtaInteriors : Component
 
 		foreach ( var marker in markers.Where( m => m.Interior == 0 ) )
 			arrows.Add( Arrow( marker ) );
+
+		AddBlips();
+	}
+
+	/// <summary>Radar and map icons for the places the game marks: shops, food, gyms, safehouses and the like.</summary>
+	static readonly (string Prefix, string Icon)[] Icons =
+	[
+		("AMMUN", "radar_ammugun"), ("FDBURG", "radar_burgerShot"), ("FDCHICK", "radar_chicken"), ("FDPIZA", "radar_pizza"),
+		("FDDONUT", "radar_dateFood"), ("DINER", "radar_diner"), ("TSDINER", "radar_diner"), ("BARBER", "radar_barbers"),
+		("TATTO", "radar_tattoo"), ("CS", "radar_tshirt"), ("CLOTH", "radar_tshirt"), ("LACS", "radar_tshirt"), ("GYM", "radar_gym"),
+		("BAR", "radar_dateDrink"), ("UFOBAR", "radar_dateDrink"), ("STRIP", "radar_dateDisco"), ("LASTRIP", "radar_dateDisco"),
+		("CARLS", "radar_saveGame"), ("SV", "radar_saveGame"), ("CASINO", "radar_mafiaCasino"), ("MAFCAS", "radar_mafiaCasino"),
+		("TRICAS", "radar_triadsCasino"), ("POLICE", "radar_police"), ("BIKESCH", "radar_school"), ("DRIVES", "radar_school"),
+		("CARMOD", "radar_modGarage"), ("X7_11", "radar_dateFood"), ("X711", "radar_dateFood"),
+	];
+
+	void AddBlips()
+	{
+		foreach ( var marker in markers.Where( m => m.Interior == 0 ) )
+		{
+			var name = marker.Name.ToUpperInvariant();
+			var icon = Icons.FirstOrDefault( i => name.StartsWith( i.Prefix ) ).Icon;
+			if ( icon is null ) continue;
+			var at = GtaConvert.Position( marker.Position );
+			// One icon per place: some have several doors side by side.
+			if ( GtaHud.Blips.Any( b => b.Icon == icon && b.Position.Distance( at ) < 2000 ) ) continue;
+			GtaHud.Blips.Add( (at, icon, Color.White) );
+		}
 	}
 
 	protected override void OnDestroy()
 	{
 		Current = 0;
+		GtaHud.Blips.RemoveAll( b => b.Icon is not null && Icons.Any( i => i.Icon == b.Icon ) );
 		built?.Destroy();
 	}
 

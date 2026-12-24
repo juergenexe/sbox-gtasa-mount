@@ -437,7 +437,8 @@ internal sealed class CraftPrefabLoader( string model, string title, ContentRef 
 			var exitLeft = new GameObject( go, true, "exit_left" ) { LocalPosition = new Vector3( seatAt.x, side, seatAt.z ) };
 			var exitRight = new GameObject( go, true, "exit_right" ) { LocalPosition = new Vector3( seatAt.x, -side, seatAt.z ) };
 
-			var chair = seatObject.AddComponent<BaseChair>();
+			// On the craft itself, like the cars: looking at the craft and pressing use finds the seat there.
+			var chair = go.AddComponent<BaseChair>();
 			chair.SeatPosition = sit;
 			chair.EyePosition = eye;
 			chair.ExitPoints = [exitLeft, exitRight];
@@ -627,8 +628,7 @@ public sealed class GtaCraftDamage : Component, Component.IDamageable, Component
 		sinceWrecked = 0;
 
 		// Whoever's aboard comes off, then the blast does the rest.
-		if ( craft.IsValid() && craft.Seat.IsValid() && craft.Seat.GetOccupant() is { } rider )
-			craft.Seat.Eject( rider );
+		if ( craft.IsValid() ) GtaCarDamage.KillRider( craft.Seat, GameObject );
 
 		var blast = GameObject.Clone( "/prefabs/engine/explosion_med.prefab", new Transform( WorldPosition + Vector3.Up * 30 ) );
 		if ( blast.IsValid() && Networking.IsActive ) blast.NetworkSpawn();
@@ -709,12 +709,14 @@ public sealed class GtaSpinner : Component
 
 	protected override void OnUpdate()
 	{
-		var engine = craft.IsValid() ? craft.Engine : 0;
+		var engine = craft.IsValid() && craft.Enabled ? craft.Engine : 0;
 		var fast = engine > 0.45f;
 		if ( renderer.IsValid() ) renderer.Enabled = Blur ? fast : !(fast && hasBlur);
 
 		// Turns per second: the blades wind up to a blur; the blur itself turns slowly so its texture shimmers.
+		// A wreck's blades stand still.
 		var speed = Blur ? 2.5f : engine * 6;
+		if ( craft.IsValid() && !craft.Enabled ) return;
 		angle = (angle + speed * 360 * Time.Delta) % 360;
 		LocalRotation = Rotation.FromAxis( Axis, angle );
 	}

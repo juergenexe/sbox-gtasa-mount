@@ -345,6 +345,13 @@ internal sealed class VehiclePrefabLoader( string model, string title, ContentRe
 		Set( car, "Seat", chair );
 		Set( car, "WheelObstacleCollisions", true );
 
+		// Sandbox's cars surge forward on Shift for a few seconds; GTA's don't, so the boost is bound to nothing.
+		if ( Get( car, "Boost" ) is { } boost )
+		{
+			Set( boost, "Action", "gtasa_no_boost" );
+			Set( car, "Boost", boost );
+		}
+
 		var mass = handling?.Mass > 0 ? handling.Mass : 1500;
 		var bodyParams = Get( car, "Body" );
 		Set( bodyParams, "MassOverride", Math.Clamp( mass, 600, 4000 ) );

@@ -403,6 +403,23 @@ internal sealed record GtaWeaponSounds( int[] Shots, int Tail = -1, int Empty = 
 		["poolcue"] = new( [86], Hits: [67] ),
 		["katana"] = new( [88], Hits: [56] ),
 		["chnsaw"] = new( [88], Hits: [57] ),
+		["gun_dildo1"] = new( [86], Hits: [48] ),
+		["gun_dildo2"] = new( [86], Hits: [48] ),
+		["gun_vibe1"] = new( [86], Hits: [48] ),
+		["gun_vibe2"] = new( [86], Hits: [48] ),
+		["flowera"] = new( [86], Hits: [48] ),
+		["gun_cane"] = new( [86], Hits: [48] ),
+
+		// Thrown: the whoosh of the throw.
+		["grenade"] = new( [88] ),
+		["teargas"] = new( [88] ),
+		["molotov"] = new( [88] ),
+		["satchel"] = new( [88] ),
+
+		// Streams, repeated while the trigger's held: the flame's roar, the extinguisher's rush, the can's hiss.
+		["flame"] = new( [10] ),
+		["fire_ex"] = new( [9] ),
+		["spraycan"] = new( [28] ),
 	};
 
 	/// <summary>One of a weapon's shot sounds, or null.</summary>

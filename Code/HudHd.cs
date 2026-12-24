@@ -250,6 +250,8 @@ public sealed partial class GtaHud
 		var x = (east * MathF.Cos( heading ) - north * MathF.Sin( heading )) / range;
 		var y = -(east * MathF.Sin( heading ) + north * MathF.Cos( heading )) / range;
 		var offset = new Vector2( x, y );
+		// Places (shops and the like) only show nearby, as in the game; dots and the waypoint stay on the rim.
+		if ( icon is not null && offset.Length > 0.94f ) return;
 		var pinned = offset.Length > 0.94f;
 		if ( pinned ) offset = offset.Normal * 0.94f;
 		var p = center + offset * radius;

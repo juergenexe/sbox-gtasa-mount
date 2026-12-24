@@ -61,7 +61,7 @@ public sealed class GtaCarDamage : Component, Component.IDamageable, Component.I
 		// Bullets chip away (the sandbox's guns hit about half as hard as the game's, so they count double: a
 		// pistol sets a car alight in thirty-odd shots, as it does there); a rocket or grenade wrecks it outright.
 		var blast = damage.Tags.Has( "explosion" ) || damage.Tags.Has( "blast" );
-		var amount = damage.Damage * (blast ? 10 : 2f);
+		var amount = damage.Damage * (blast ? 10 : 1.4f);
 
 		// A shot that hits a tyre bursts it, like the game's.
 		if ( !blast && TyreAt( damage.Position ) is { } tyre && (BurstTyres & (1 << tyre)) == 0 )
@@ -128,9 +128,10 @@ public sealed class GtaCarDamage : Component, Component.IDamageable, Component.I
 
 		// Speed into the surface, in metres a second; knocks and scrapes do nothing.
 		var speed = MathF.Abs( collision.Contact.NormalSpeed ) / GtaConvert.Scale;
-		if ( speed < 6 ) return;
+		// GTA cars shrug off a lot: a 70 km/h wall costs a few percent, a flat-out head-on about half.
+		if ( speed < 9 ) return;
 
-		Hurt( (speed - 6) * (speed - 6) * 1.2f, collision.Contact.Point, panelChance: speed > 9 ? 1 : 0.35f );
+		Hurt( (speed - 9) * (speed - 9) * 0.5f, collision.Contact.Point, panelChance: speed > 12 ? 1 : 0.35f );
 	}
 
 	void Hurt( float amount, Vector3 at, float panelChance )
@@ -204,9 +205,24 @@ public sealed class GtaCarDamage : Component, Component.IDamageable, Component.I
 		if ( go.IsValid() ) go.Destroy();
 	}
 
+	/// <summary>
+	/// A player sitting in something that blows up doesn't survive it either: thrown out and killed by the blast.
+	/// </summary>
+	internal static void KillRider( BaseChair chair, GameObject cause )
+	{
+		if ( chair?.GetOccupant() is not { } rider || !rider.IsValid() ) return;
+		chair.Eject( rider );
+		var kill = new DamageInfo( 5000, cause, cause ) { Position = rider.WorldPosition };
+		kill.Tags.Add( "explosion" );
+		foreach ( var damageable in rider.GameObject.Components.GetAll<IDamageable>() )
+			damageable.OnDamage( kill );
+	}
+
 	/// <summary>The traffic driver doesn't survive it: thrown out of the car as a ragdoll.</summary>
 	void EjectDriver()
 	{
+		KillRider( GetComponentInChildren<BaseChair>(), GameObject );
+
 		// A real ped at the wheel: out of the seat, blown clear, and killed (the engine makes the ragdoll).
 		var chair = GetComponentInChildren<BaseChair>();
 		if ( chair?.GetOccupant<Sandbox.Npcs.BaseNpc>() is { } npc && npc.IsValid() )
