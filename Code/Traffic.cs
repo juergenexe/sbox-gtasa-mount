@@ -11,13 +11,13 @@ namespace GtaSa;
 public sealed class GtaPopulation : Component
 {
 	[ConVar( "gtasa_peds", Saved = true, Help = "The most people walking around near each player on San Andreas maps (0 for none). How many there are follows the game's own numbers for the area and time of day." )]
-	public static int PedCount { get; set; } = 40;
+	public static int PedCount { get; set; } = 80;
 
 	[ConVar( "gtasa_traffic", Saved = true, Help = "The most cars driving around near each player on San Andreas maps (0 for none). How many there are follows the game's own numbers for the area and time of day." )]
-	public static int CarCount { get; set; } = 30;
+	public static int CarCount { get; set; } = 45;
 
 	[ConVar( "gtasa_density", Saved = true, Help = "Scales the game's own population numbers (1 = as in the game; the default is busier)." )]
-	public static float Density { get; set; } = 2;
+	public static float Density { get; set; } = 3;
 
 	const float Inner = 70, Outer = 170, Gone = 230; // metres
 
@@ -86,6 +86,9 @@ public sealed class GtaPopulation : Component
 		var (pedTarget, carTarget) = Targets( players );
 		if ( peds.Count < pedTarget && pedPool.Any ) SpawnPed( anchor );
 		else if ( cars.Count < carTarget && carPool.Any && pedPool.Any ) SpawnCar( anchor );
+
+		// Well short (just arrived, or the area got busier): fill up faster, still one at a time to spread the cost.
+		if ( peds.Count < pedTarget * 0.7f || cars.Count < carTarget * 0.7f ) nextTick = 0.15f;
 	}
 
 	static float Hour => GtaTimeCycle.Current?.Hour ?? 12;
