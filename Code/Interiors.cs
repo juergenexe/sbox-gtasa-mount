@@ -22,6 +22,7 @@ public sealed class GtaInteriors : Component
 	GameObject built;
 	EnexFile.Marker? cameFrom;
 	TimeSince sinceMoved;
+	bool armed = true;
 
 	protected override void OnStart()
 	{
@@ -72,9 +73,19 @@ public sealed class GtaInteriors : Component
 		if ( player.GameObject.GetComponentInParent<BaseChair>() is not null ) return;
 
 		var at = GtaConvert.ToGta( player.WorldPosition );
-		foreach ( var marker in markers )
+		var touching = markers.Where( m => m.Interior == Current && Touching( m, at ) ).ToList();
+
+		// You come out standing on (or next to) the door's marker: it only works again once you've stepped off,
+		// like the game, or you'd bounce in and out forever.
+		if ( !armed )
 		{
-			if ( marker.Interior != Current || !Touching( marker, at ) || !Open( marker ) ) continue;
+			armed = touching.Count == 0;
+			return;
+		}
+
+		foreach ( var marker in touching )
+		{
+			if ( !Open( marker ) ) continue;
 			Use( marker, player );
 			return;
 		}
@@ -86,10 +97,11 @@ public sealed class GtaInteriors : Component
 		var dx = at.X - marker.Position.X;
 		var dy = at.Y - marker.Position.Y;
 		if ( MathF.Abs( at.Z - marker.Position.Z ) > 2.5f ) return false;
-		var a = -marker.Angle.DegreeToRadian();
+		var a = -marker.Angle; // the marker's angle is in radians (its exit heading is in degrees)
 		var lx = dx * MathF.Cos( a ) - dy * MathF.Sin( a );
 		var ly = dx * MathF.Sin( a ) + dy * MathF.Cos( a );
-		return MathF.Abs( lx ) <= MathF.Max( marker.Width, 1.2f ) * 0.5f && MathF.Abs( ly ) <= MathF.Max( marker.Depth, 1.2f ) * 0.5f;
+		// Half a metre of slack all round: many sit half in the door frame, where a player can't stand.
+		return MathF.Abs( lx ) <= MathF.Max( marker.Width, 1.2f ) * 0.5f + 0.5f && MathF.Abs( ly ) <= MathF.Max( marker.Depth, 1.2f ) * 0.5f + 0.5f;
 	}
 
 	/// <summary>Some places keep hours (open to close, in game hours; 0 to 24 is always).</summary>
@@ -148,6 +160,7 @@ public sealed class GtaInteriors : Component
 	void Move( PlayerController player, EnexFile.Marker target )
 	{
 		sinceMoved = 0;
+		armed = false;
 		player.WorldPosition = GtaConvert.Position( target.Out ) + Vector3.Up * 8;
 		if ( player.Body is { } body ) body.Velocity = 0;
 		// The game's angles are headings from north, which is s&box's yaw from +x.
