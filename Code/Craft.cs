@@ -291,12 +291,14 @@ public sealed class GtaCraft : Component
 		power = (power + Throttle * dt * 0.6f).Clamp( 0, 1 );
 		Engine = MathF.Max( Engine, power );
 		body.ApplyForce( forward * power * Acceleration * mass );
-		body.ApplyForce( -velocity * mass * 0.08f );
+		// Sized so full throttle levels off at the plane's top speed.
+		body.ApplyForce( -velocity * mass * Acceleration / MathF.Max( MaxSpeed, 1 ) );
 
 		// The wings lift with speed squared: by take-off speed they carry the whole weight.
 		var takeOff = MaxSpeed * 0.45f;
 		var liftFraction = MathF.Max( 0, airspeed / takeOff );
-		var lift = MathF.Min( liftFraction * liftFraction, 1.6f ) * mass * gravity;
+		// Level flight at speed holds height (a little more, so it doesn't sink); climbing is the pilot's job.
+		var lift = MathF.Min( liftFraction * liftFraction, 1.1f ) * mass * gravity;
 		body.ApplyForce( WorldRotation.Up * lift );
 
 		// The air pushes it the way it points: sideways slip turns into forward speed.
