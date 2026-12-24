@@ -56,7 +56,7 @@ internal sealed class ModelGeometry
 		return result;
 	}
 
-	public static ModelGeometry Build( GtaSaMount host, DffFile dff, string txd, IdeFile.ModelDef def, VehiclePart part = VehiclePart.All, ISet<string> without = null )
+	public static ModelGeometry Build( GtaSaMount host, DffFile dff, string txd, IdeFile.ModelDef def, VehiclePart part = VehiclePart.All, ISet<string> without = null, string frame = null )
 	{
 		var result = new ModelGeometry();
 		var vehicle = def?.Kind == "vehicles";
@@ -64,7 +64,9 @@ internal sealed class ModelGeometry
 
 		var parts = part switch
 		{
-			VehiclePart.Body => VisibleParts( dff, vehicle, wheels: false ).Where( x => without is null || !without.Contains( x.Item3 ) ).Select( x => (x.Item1, x.Item2) ),
+			VehiclePart.Body => VisibleParts( dff, vehicle, wheels: false ).Where( x => !Spinners.Is( x.Item3 ) && (without is null || !without.Contains( x.Item3 )) ).Select( x => (x.Item1, x.Item2) ),
+			// One rotor or propeller, turned as on the aircraft but centred on its hub, which is where it spins.
+			VehiclePart.Spinner => VisibleParts( dff, vehicle, wheels: false ).Where( x => x.Item3 == frame ).Select( x => (x.Item1, x.Item2 with { Pos = default }) ),
 			VehiclePart.Wheel => WheelPart( dff ),
 			VehiclePart.Flash => FlashPart( dff ),
 			_ => VisibleParts( dff, vehicle, wheels: true ).Select( x => (x.Item1, x.Item2) ),
@@ -263,7 +265,14 @@ internal sealed class ModelGeometry
 /// <summary>Materials for RenderWare materials, cached on the mount so the map and models share them.</summary>
 /// <summary>Which part of a vehicle .dff to build: everything, the body without wheels, or one wheel.</summary>
 /// <summary>Which part of a .dff to build. Flash is a gun's muzzle flash, which the game shows only while firing.</summary>
-internal enum VehiclePart { All, Body, Wheel, Flash }
+internal enum VehiclePart { All, Body, Wheel, Flash, Spinner }
+
+/// <summary>Rotor and propeller frames: drawn as their own models so they can turn (static_* slow, moving_* the blur).</summary>
+internal static class Spinners
+{
+	public static readonly string[] Frames = ["static_rotor", "moving_rotor", "static_rotor2", "moving_rotor2", "static_prop", "moving_prop", "static_prop2", "moving_prop2"];
+	public static bool Is( string frame ) => Array.IndexOf( Frames, frame ) >= 0;
+}
 
 internal static class GtaMaterials
 {

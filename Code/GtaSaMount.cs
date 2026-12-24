@@ -499,6 +499,9 @@ public sealed class GtaSaMount : BaseGameMount
 	void RegisterVehicle( Action<ResourceType, string, ResourceLoader> add, string model, IdeFile.ModelDef def, ContentRef source )
 	{
 		add( ResourceType.Model, $"vehicles/{model}/body", new GtaModelLoader( source, def.Txd, def, VehiclePart.Body ) );
+		if ( def.VehicleType is "heli" or "plane" )
+			foreach ( var spinner in Spinners.Frames )
+				add( ResourceType.Model, $"vehicles/{model}/{spinner}", new GtaModelLoader( source, def.Txd, def, VehiclePart.Spinner, spinner ) );
 
 		// Most cars carry their own wheel; the rest name a separate wheel model by id.
 		var wheelSource = source;

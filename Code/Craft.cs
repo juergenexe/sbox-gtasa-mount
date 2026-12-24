@@ -395,6 +395,15 @@ internal sealed class CraftPrefabLoader( string model, string title, ContentRef 
 		var bounds = body.Bounds;
 		var kind = Kind;
 
+		// Rotors and propellers (loaded first: nothing is awaited while the prefab is being built).
+		var spinners = new List<(string Frame, Vector3 Hub, Model Model)>();
+		foreach ( var frame in Spinners.Frames )
+		{
+			if ( Dummy( frame ) is not { } hub ) continue;
+			if ( await Host.GetByPath( GtaSaMount.ResourcePath( $"vehicles/{model}/{frame}", ".vmdl" ) ).GetOrCreate() is Model m && !m.IsError )
+				spinners.Add( (frame, hub, m) );
+		}
+
 		var builder = new PrefabBuilder().WithName( Path )
 			.WithMetadata( "Title", title )
 			.WithMetadata( "Group", Host.Title )
@@ -435,6 +444,17 @@ internal sealed class CraftPrefabLoader( string model, string title, ContentRef 
 			chair.TooltipTitle = kind switch { GtaCraft.Kinds.Heli or GtaCraft.Kinds.Plane => "Fly", GtaCraft.Kinds.Boat => "Steer", _ => "Ride" };
 			chair.TooltipIcon = kind switch { GtaCraft.Kinds.Heli or GtaCraft.Kinds.Plane => "flight", GtaCraft.Kinds.Boat => "directions_boat", _ => "two_wheeler" };
 			chair.AllowWeapons = false;
+
+			// Rotors and propellers, each on its own so it can turn.
+			foreach ( var (frame, hub, spinnerModel) in spinners )
+			{
+				var spinner = new GameObject( go, true, frame ) { LocalPosition = hub };
+				spinner.AddComponent<ModelRenderer>().Model = spinnerModel;
+				var turn = spinner.AddComponent<GtaSpinner>();
+				// Main rotors turn about the up axis, tail rotors about the sideways one, propellers about the forward one.
+				turn.Axis = frame.Contains( "rotor2" ) ? Vector3.Right : frame.Contains( "rotor" ) ? Vector3.Up : Vector3.Forward;
+				turn.Blur = frame.StartsWith( "moving" );
+			}
 
 			var craft = go.AddComponent<GtaCraft>();
 			craft.Kind = kind;
@@ -662,5 +682,40 @@ public sealed class GtaCraftDamage : Component, Component.IDamageable, Component
 		}
 		current.WorldPosition = at;
 		return current;
+	}
+}
+
+/// <summary>
+/// A rotor or propeller turning with the engine. Like the game, the real blades show while it's slow and the
+/// blurred disc takes over once it's going fast.
+/// </summary>
+public sealed class GtaSpinner : Component
+{
+	[Property] public Vector3 Axis { get; set; } = Vector3.Up;
+	[Property] public bool Blur { get; set; }
+
+	GtaCraft craft;
+	ModelRenderer renderer;
+	bool hasBlur;
+	float angle;
+
+	protected override void OnStart()
+	{
+		craft = GameObject.Root.GetComponent<GtaCraft>();
+		renderer = GetComponent<ModelRenderer>();
+		var partner = Blur ? null : GameObject.Name.Replace( "static", "moving" );
+		hasBlur = partner is not null && GameObject.Parent.Children.Any( c => c.Name == partner );
+	}
+
+	protected override void OnUpdate()
+	{
+		var engine = craft.IsValid() ? craft.Engine : 0;
+		var fast = engine > 0.45f;
+		if ( renderer.IsValid() ) renderer.Enabled = Blur ? fast : !(fast && hasBlur);
+
+		// Turns per second: the blades wind up to a blur; the blur itself turns slowly so its texture shimmers.
+		var speed = Blur ? 2.5f : engine * 6;
+		angle = (angle + speed * 360 * Time.Delta) % 360;
+		LocalRotation = Rotation.FromAxis( Axis, angle );
 	}
 }

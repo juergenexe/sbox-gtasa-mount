@@ -6,7 +6,7 @@ namespace GtaSa;
 /// Builds an s&amp;box model from one .dff: every visible atomic with its materials, bones and skin weights
 /// for peds, and a collision shape so it can be spawned as a prop.
 /// </summary>
-internal sealed class GtaModelLoader( ContentRef source, string txd, IdeFile.ModelDef def, VehiclePart part = VehiclePart.All ) : ResourceLoader<GtaSaMount>
+internal sealed class GtaModelLoader( ContentRef source, string txd, IdeFile.ModelDef def, VehiclePart part = VehiclePart.All, string frame = null ) : ResourceLoader<GtaSaMount>
 {
 	/// <summary>Anything wider than this (in inches) gets a static trace mesh instead of a convex hull.</summary>
 	const float MaxHullSize = 60 * GtaConvert.Scale;
@@ -24,7 +24,7 @@ internal sealed class GtaModelLoader( ContentRef source, string txd, IdeFile.Mod
 			return null;
 		}
 
-		var geometry = ModelGeometry.Build( Host, dff, txd, def, part );
+		var geometry = ModelGeometry.Build( Host, dff, txd, def, part, frame: frame );
 		if ( geometry.Pieces.Count == 0 ) return null;
 
 		var builder = Model.Builder.WithName( Path );
@@ -36,7 +36,7 @@ internal sealed class GtaModelLoader( ContentRef source, string txd, IdeFile.Mod
 		if ( rig is not null ) AddBones( builder, rig );
 
 		var size = BBox.FromPoints( allPoints ).Size;
-		if ( part is VehiclePart.Wheel or VehiclePart.Flash )
+		if ( part is VehiclePart.Wheel or VehiclePart.Flash or VehiclePart.Spinner )
 		{
 			// Wheels and muzzle flashes are drawn only: the car finds the ground with traces.
 		}
