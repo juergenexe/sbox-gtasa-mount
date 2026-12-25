@@ -41,6 +41,8 @@ public sealed class GtaCarDamage : Component, Component.IDamageable, Component.I
 	protected override void OnStart()
 	{
 		sinceStart = 0;
+		// Cars only: bikes, boats and aircraft keep themselves upright in GtaCraft.
+		if ( GetComponent<GtaCraft>() is null && GetComponent<GtaCarStability>() is null ) AddComponent<GtaCarStability>();
 		renderer = GetComponent<SkinnedModelRenderer>();
 		if ( renderer?.Model is { } model )
 		{
