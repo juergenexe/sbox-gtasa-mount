@@ -191,7 +191,7 @@ public sealed class GtaCraft : Component, Component.ICollisionListener
 	void Ride( int grounded, float dt )
 	{
 		// Upright, leaning into the turn the faster it goes, like a rider would; the yaw is the tyres' business.
-		var lean = -Steer * 35 * SpeedFraction;
+		var lean = -Steer * 38 * Math.Clamp( body.Velocity.Length / GtaConvert.Scale / 8, 0, 1 );
 		var heading = WorldRotation.Angles();
 		var upright = Rotation.From( heading.pitch * (grounded > 0 ? 1 : 0.5f), heading.yaw, lean );
 		if ( grounded == 0 )
@@ -212,8 +212,8 @@ public sealed class GtaCraft : Component, Component.ICollisionListener
 		var side = Vector3.Dot( velocity, flatRight ) * MathF.Exp( -dt * 10 );
 		velocity = flatForward * along + flatRight * side + Vector3.Up * velocity.z;
 		var metres = MathF.Abs( along ) / GtaConvert.Scale;
-		var turnRate = Steer * MathF.Min( 1.8f, 6 / MathF.Max( metres, 0.1f ) ) * Math.Clamp( metres / 1.5f, 0, 1 ) * MathF.Sign( along );
-		spin = spin.WithZ( MathX.Lerp( spin.z, turnRate, MathF.Min( 1, dt * 8 ) ) );
+		var turnRate = Steer * MathF.Min( 2.6f, 13 / MathF.Max( metres, 0.1f ) ) * Math.Clamp( metres / 1.0f, 0, 1 ) * MathF.Sign( along );
+		spin = spin.WithZ( MathX.Lerp( spin.z, turnRate, MathF.Min( 1, dt * 12 ) ) );
 
 		// The rider holds it up: two narrow contacts can't, and a torque on the body loses to the solver, so the
 		// roll is eased toward the wanted lean directly (keeping the body's motion).
@@ -412,7 +412,9 @@ internal sealed class CraftPrefabLoader( string model, string title, ContentRef 
 		foreach ( var frame in kind is GtaCraft.Kinds.Bike or GtaCraft.Kinds.Bmx ? Spinners.BikeWheels : Spinners.Frames )
 		{
 			if ( Dummy( frame ) is not { } hub ) continue;
-			if ( await Host.GetByPath( GtaSaMount.ResourcePath( $"vehicles/{model}/{frame}", ".vmdl" ) ).GetOrCreate() is Model m && !m.IsError )
+			// Only aircraft and bikes have these models registered; a boat's propeller frame has none.
+			if ( Host.GetByPath( GtaSaMount.ResourcePath( $"vehicles/{model}/{frame}", ".vmdl" ) ) is not { } loader ) continue;
+			if ( await loader.GetOrCreate() is Model m && !m.IsError )
 				spinners.Add( (frame, hub, m) );
 		}
 		// A bike stands on its wheels, which aren't in the body model any more.
@@ -504,9 +506,13 @@ internal sealed class CraftPrefabLoader( string model, string title, ContentRef 
 			}
 
 			go.AddComponent<GtaCraftDamage>();
-			var audio = go.AddComponent<GtaVehicleAudio>();
-			audio.MaxSpeed = craft.MaxSpeed;
-			VehicleSoundBanks.Configure( audio, Host.Sfx, model, handling?.Mass ?? 1000 );
+			// Pedal bikes have no engine.
+			if ( kind != GtaCraft.Kinds.Bmx )
+			{
+				var audio = go.AddComponent<GtaVehicleAudio>();
+				audio.MaxSpeed = craft.MaxSpeed;
+				VehicleSoundBanks.Configure( audio, Host.Sfx, model, handling?.Mass ?? 1000 );
+			}
 		}
 
 		return prefab = builder.Create();

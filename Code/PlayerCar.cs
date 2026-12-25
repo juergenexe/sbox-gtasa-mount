@@ -48,12 +48,13 @@ public sealed partial class GtaPlayerBody
 	public void PullOut( BaseChair chair )
 	{
 		if ( !IsCar( chair ) ) return;
-		Play( "pullout", PedGraphLoader.PullOutSeconds, DoorOf( chair ) );
+		Play( "pullout", PedGraphLoader.PullOutSeconds, DoorOf( chair ), chair );
 		Hold();
 	}
 
-	void Play( string move, float seconds, Transform door )
+	void Play( string move, float seconds, Transform door, BaseChair chair = null )
 	{
+		if ( move is "getin" or "getout" or "pullout" && chair.IsValid() ) GtaCarDoor.Swing( chair.GameObject.Root, seconds + 0.3f );
 		carMove = move;
 		carMoveEnds = seconds;
 		carDoor = door;
@@ -73,7 +74,7 @@ public sealed partial class GtaPlayerBody
 		// Sat down: the get-in clip, from the door.
 		if ( seated.IsValid() && seated != lastSeat && IsCar( seated ) )
 		{
-			Play( "getin", PedGraphLoader.GetInSeconds, DoorOf( seated ) );
+			Play( "getin", PedGraphLoader.GetInSeconds, DoorOf( seated ), seated );
 			carChair = seated;
 		}
 
@@ -98,7 +99,7 @@ public sealed partial class GtaPlayerBody
 		// Got out: back to the door and the get-out clip, held there until it's done.
 		if ( !seated.IsValid() && lastSeat.IsValid() && IsCar( lastSeat ) && Controller.IsValid() )
 		{
-			Play( "getout", PedGraphLoader.GetOutSeconds, DoorOf( lastSeat ) );
+			Play( "getout", PedGraphLoader.GetOutSeconds, DoorOf( lastSeat ), lastSeat );
 			Hold();
 		}
 		lastSeat = seated;
@@ -128,4 +129,44 @@ public sealed partial class GtaPlayerBody
 
 	/// <summary>The riding style to show: the bike's while getting on or off it.</summary>
 	string MovingBikeStyle => carMove is "geton" or "getoff" ? bikeStyle : null;
+}
+
+/// <summary>
+/// The driver's door swinging open while someone gets in, gets out or is pulled out, then shut again. The door is
+/// a panel bone on the car's rigged model, placed at the game's door frame, which is on the hinge.
+/// </summary>
+public sealed class GtaCarDoor : Component
+{
+	const string Bone = GtaCarDamage.PanelPrefix + "door_lf";
+	const float OpenAngle = 62;
+
+	SkinnedModelRenderer renderer;
+	TimeUntil closes;
+	float angle;
+
+	/// <summary>Open the driver's door of this car for a while.</summary>
+	public static void Swing( GameObject car, float seconds )
+	{
+		if ( !car.IsValid() || car.GetComponent<SkinnedModelRenderer>() is null ) return;
+		var door = car.GetOrAddComponent<GtaCarDoor>();
+		door.closes = seconds;
+	}
+
+	protected override void OnStart() => renderer = GetComponent<SkinnedModelRenderer>();
+
+	protected override void OnUpdate()
+	{
+		var target = closes ? 0 : OpenAngle;
+		angle = MathX.Approach( angle, target, Time.Delta * (target > angle ? 240 : 160) );
+		if ( !renderer.IsValid() || renderer.SceneModel is not { } model || renderer.Model is not { } m ) return;
+		// The animation system owns bone objects, so the door is turned with an override on the drawn model.
+		foreach ( var name in new[] { Bone, Bone + GtaCarDamage.DamagedSuffix } )
+		{
+			if ( !m.Bones.HasBone( name ) ) continue;
+			var bone = m.Bones.GetBone( name );
+			var rest = bone.LocalTransform;
+			if ( renderer.GetBoneObject( bone ) is { } boneObject ) boneObject.Flags &= ~GameObjectFlags.ProceduralBone;
+			model.SetBoneOverride( bone.Index, rest.WithRotation( rest.Rotation * Rotation.FromYaw( -angle ) ) ); // the back edge swings out to the left
+		}
+	}
 }

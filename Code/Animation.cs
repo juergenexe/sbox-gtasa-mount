@@ -96,7 +96,7 @@ internal static class AnimSampler
 	/// Sample every frame. The file's rotation convention is checked against the bind pose and flipped if needed,
 	/// and forward drift of the root is removed so walk cycles stay in place (the NPC moves itself).
 	/// </summary>
-	public static List<Transform[]> Sample( PedRig rig, IfpAnimation anim )
+	public static List<Transform[]> Sample( PedRig rig, IfpAnimation anim, bool keepDrift = false )
 	{
 		var tracks = new IfpTrack[rig.Bones.Count];
 		foreach ( var track in anim.Tracks )
@@ -119,7 +119,7 @@ internal static class AnimSampler
 		var rootIndex = Array.FindIndex( tracks, t => t is not null && t.HasTranslation );
 		var duration = anim.Duration;
 		RwVec3 driftTotal = default;
-		if ( rootIndex >= 0 && duration > 0 )
+		if ( rootIndex >= 0 && duration > 0 && !keepDrift )
 		{
 			var first = tracks[rootIndex].Keys[0].Translation.Value;
 			var last = tracks[rootIndex].Keys[^1].Translation.Value;
@@ -223,7 +223,7 @@ internal sealed class PedClipLoader( string model, string ifp, string anim, bool
 		var builder = Clip.Builder;
 		builder.FrameRate = AnimSampler.FrameRate;
 		builder.Skeleton = skeleton;
-		foreach ( var frame in AnimSampler.Sample( rig, animation ) )
+		foreach ( var frame in AnimSampler.Sample( rig, animation, PedGraphLoader.KeepsRootMotion( anim ) ) )
 			builder.AddFrame( frame );
 
 		return builder.Create( Path );
@@ -344,6 +344,13 @@ internal sealed class PedGraphLoader( string model, bool player = false ) : Reso
 	public static readonly (string Ifp, string Anim)[] CarAnims = [GetIn, GetOut, PullOut, JackedAnim];
 
 	/// <summary>Clips that play once and stop on their last frame.</summary>
+	/// <summary>
+	/// Clips played from a fixed spot that carry the body somewhere (into a seat, out onto the road, onto a bike):
+	/// their root travels as in the game. Walk cycles and the rest have it taken out so they stay in place.
+	/// </summary>
+	public static bool KeepsRootMotion( string anim ) => CarAnims.Any( c => c.Anim == anim )
+		|| BikeAnims.Values.Any( b => b.GetOn.Anim == anim || b.GetOff.Anim == anim );
+
 	public static bool PlaysOnce( string anim ) => anim == DeathAnim || CarAnims.Any( c => c.Anim == anim )
 		|| BikeAnims.Values.Any( b => b.GetOn.Anim == anim || b.GetOff.Anim == anim );
 
