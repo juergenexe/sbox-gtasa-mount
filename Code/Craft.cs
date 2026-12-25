@@ -138,13 +138,14 @@ public sealed class GtaCraft : Component, Component.ICollisionListener
 			var load = MathF.Max( 0, stiffness * compression - damping * Vector3.Dot( pointVelocity, up ) );
 			body.ApplyImpulseAt( contact, up * load * dt );
 
-			// Front wheel steers (bikes); everything rolls freely ahead and grips sideways.
-			var steer = TwoWheels && Contacts[i].x > 0 ? Rotation.FromYaw( Steer * SteeringLock * (1 - 0.6f * SpeedFraction) ) : Rotation.Identity;
-			var forward = (rotation * steer).Forward;
+			// Everything rolls freely ahead and grips sideways. (A bike's steering is done in Ride: pushing and
+			// braking along a turned front wheel slewed it round far faster than any bike turns.)
+			var forward = rotation.Forward;
 			forward = (forward - hit.Normal * Vector3.Dot( forward, hit.Normal )).Normal;
 			var right = Vector3.Cross( forward, hit.Normal ).Normal;
 
-			var lateral = -Vector3.Dot( pointVelocity, right ) * share * 0.3f;
+			// Bikes grip sideways in Ride, as a whole: two thin tyres fighting each other spun them round like soap.
+			var lateral = TwoWheels ? 0 : -Vector3.Dot( pointVelocity, right ) * share * 0.3f;
 			var along = Vector3.Dot( pointVelocity, forward );
 			var longitudinal = -along * share * (driven ? 0.004f : 0.03f);
 
@@ -201,10 +202,21 @@ public sealed class GtaCraft : Component, Component.ICollisionListener
 			return;
 		}
 
-		// On its wheels the rider holds it up: two narrow contacts can't, and a torque on the body loses to the
-		// solver, so the roll is eased toward the wanted lean directly (keeping the body's motion).
+		// On its wheels it goes where it points, like the game's bikes: the sideways slide is gripped away, and
+		// the bars turn it at a rate that tightens at walking pace and widens with speed (about 1.1 g at most).
 		var velocity = body.Velocity;
 		var spin = body.AngularVelocity;
+		var flatForward = WorldRotation.Forward.WithZ( 0 ).Normal;
+		var flatRight = WorldRotation.Right.WithZ( 0 ).Normal;
+		var along = Vector3.Dot( velocity, flatForward );
+		var side = Vector3.Dot( velocity, flatRight ) * MathF.Exp( -dt * 10 );
+		velocity = flatForward * along + flatRight * side + Vector3.Up * velocity.z;
+		var metres = MathF.Abs( along ) / GtaConvert.Scale;
+		var turnRate = Steer * MathF.Min( 1.8f, 6 / MathF.Max( metres, 0.1f ) ) * Math.Clamp( metres / 1.5f, 0, 1 ) * MathF.Sign( along );
+		spin = spin.WithZ( MathX.Lerp( spin.z, turnRate, MathF.Min( 1, dt * 8 ) ) );
+
+		// The rider holds it up: two narrow contacts can't, and a torque on the body loses to the solver, so the
+		// roll is eased toward the wanted lean directly (keeping the body's motion).
 		WorldRotation = Rotation.Slerp( WorldRotation, Rotation.From( heading.pitch, heading.yaw, lean ), MathF.Min( 1, dt * 10 ) );
 		var forward = WorldRotation.Forward;
 		body.Velocity = velocity;
@@ -397,12 +409,15 @@ internal sealed class CraftPrefabLoader( string model, string title, ContentRef 
 
 		// Rotors and propellers (loaded first: nothing is awaited while the prefab is being built).
 		var spinners = new List<(string Frame, Vector3 Hub, Model Model)>();
-		foreach ( var frame in Spinners.Frames )
+		foreach ( var frame in kind is GtaCraft.Kinds.Bike or GtaCraft.Kinds.Bmx ? Spinners.BikeWheels : Spinners.Frames )
 		{
 			if ( Dummy( frame ) is not { } hub ) continue;
 			if ( await Host.GetByPath( GtaSaMount.ResourcePath( $"vehicles/{model}/{frame}", ".vmdl" ) ).GetOrCreate() is Model m && !m.IsError )
 				spinners.Add( (frame, hub, m) );
 		}
+		// A bike stands on its wheels, which aren't in the body model any more.
+		foreach ( var (frame, hub, m) in spinners )
+			if ( frame.StartsWith( "wheel" ) ) bounds = bounds.AddBBox( m.Bounds + hub );
 
 		var builder = new PrefabBuilder().WithName( Path )
 			.WithMetadata( "Title", title )
@@ -452,9 +467,11 @@ internal sealed class CraftPrefabLoader( string model, string title, ContentRef 
 				var spinner = new GameObject( go, true, frame ) { LocalPosition = hub };
 				spinner.AddComponent<ModelRenderer>().Model = spinnerModel;
 				var turn = spinner.AddComponent<GtaSpinner>();
-				// Main rotors turn about the up axis, tail rotors about the sideways one, propellers about the forward one.
-				turn.Axis = frame.Contains( "rotor2" ) ? Vector3.Right : frame.Contains( "rotor" ) ? Vector3.Up : Vector3.Forward;
+				// Main rotors turn about the up axis, tail rotors about the sideways one, propellers about the forward one;
+				// a bike's wheels roll along the road.
+				turn.Axis = frame.Contains( "rotor2" ) || frame.StartsWith( "wheel" ) ? Vector3.Right : frame.Contains( "rotor" ) ? Vector3.Up : Vector3.Forward;
 				turn.Blur = frame.StartsWith( "moving" );
+				if ( frame.StartsWith( "wheel" ) ) turn.RollRadius = MathF.Max( spinnerModel.Bounds.Size.z / 2, 4 );
 			}
 
 			var craft = go.AddComponent<GtaCraft>();
@@ -693,6 +710,9 @@ public sealed class GtaSpinner : Component
 {
 	[Property] public Vector3 Axis { get; set; } = Vector3.Up;
 	[Property] public bool Blur { get; set; }
+	/// <summary>A wheel: turns with the ground going by, at this radius (inches), instead of with the engine.</summary>
+	[Property] public float RollRadius { get; set; }
+	Rigidbody rolling;
 
 	GtaCraft craft;
 	ModelRenderer renderer;
@@ -709,6 +729,17 @@ public sealed class GtaSpinner : Component
 
 	protected override void OnUpdate()
 	{
+		if ( RollRadius > 0 )
+		{
+			rolling ??= GameObject.Root.GetComponent<Rigidbody>();
+			if ( !rolling.IsValid() ) return;
+			// Forward along the road turns the top of the wheel forward: backwards about the right axis.
+			var along = Vector3.Dot( rolling.Velocity, GameObject.Root.WorldRotation.Forward );
+			angle = (angle - (along / RollRadius).RadianToDegree() * Time.Delta) % 360;
+			LocalRotation = Rotation.FromAxis( Axis, angle );
+			return;
+		}
+
 		var engine = craft.IsValid() && craft.Enabled ? craft.Engine : 0;
 		var fast = engine > 0.45f;
 		if ( renderer.IsValid() ) renderer.Enabled = Blur ? fast : !(fast && hasBlur);

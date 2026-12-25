@@ -271,7 +271,9 @@ internal enum VehiclePart { All, Body, Wheel, Flash, Spinner }
 internal static class Spinners
 {
 	public static readonly string[] Frames = ["static_rotor", "moving_rotor", "static_rotor2", "moving_rotor2", "static_prop", "moving_prop", "static_prop2", "moving_prop2"];
-	public static bool Is( string frame ) => Array.IndexOf( Frames, frame ) >= 0;
+	public static bool Is( string frame ) => Array.IndexOf( Frames, frame ) >= 0 || Array.IndexOf( BikeWheels, frame ) >= 0;
+	/// <summary>A bike's wheels are parts of its body; drawn on their own they can roll.</summary>
+	public static readonly string[] BikeWheels = ["wheel_front", "wheel_rear"];
 }
 
 internal static class GtaMaterials

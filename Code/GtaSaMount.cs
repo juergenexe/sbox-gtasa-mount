@@ -547,6 +547,9 @@ public sealed class GtaSaMount : BaseGameMount
 		if ( def.VehicleType is "heli" or "plane" )
 			foreach ( var spinner in Spinners.Frames )
 				add( ResourceType.Model, $"vehicles/{model}/{spinner}", new GtaModelLoader( source, def.Txd, def, VehiclePart.Spinner, spinner ) );
+		if ( def.VehicleType is "bike" or "bmx" )
+			foreach ( var wheel in Spinners.BikeWheels )
+				add( ResourceType.Model, $"vehicles/{model}/{wheel}", new GtaModelLoader( source, def.Txd, def, VehiclePart.Spinner, wheel ) );
 
 		// Most cars carry their own wheel; the rest name a separate wheel model by id.
 		var wheelSource = source;

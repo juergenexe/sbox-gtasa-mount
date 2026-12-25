@@ -287,6 +287,39 @@ internal sealed class PedGraphLoader( string model, bool player = false ) : Reso
 	/// <summary>Sat in a car (or a boat, helicopter or plane), or astride one of the bikes above.</summary>
 	public const string Ride = "ride";
 
+	/// <summary>
+	/// The rest of each bike style's clips: a foot down when stopped, leaning into turns, and getting on and off by
+	/// the left side. The getting on and off clips start (or end) with the ped standing beside the bike: the
+	/// <c>Door</c> offsets are where, from where it sits, in the seat's space (read off the clips' root motion).
+	/// </summary>
+	public sealed record BikeClips( (string Ifp, string Anim) Still, (string Ifp, string Anim) Left, (string Ifp, string Anim) Right,
+		(string Ifp, string Anim) GetOn, float GetOnSeconds, Vector3 OnDoor, (string Ifp, string Anim) GetOff, float GetOffSeconds, Vector3 OffDoor );
+
+	/// <summary>Clip root offset (metres, the game's ped space) to where the body stands, from the seat (inches).</summary>
+	static Vector3 Door( float x, float y, float z ) => new Vector3( -y, x, -z ) * GtaConvert.Scale;
+
+	// Which of each style's left and right hand clips ends up on the bike's left once converted differs from style
+	// to style, so they're picked by their root motion: the ones that start (or end) beside its left side.
+	static BikeClips Bike( string ifp, string prefix, string still, string on, float onSeconds, Vector3 onDoor, string off, float offSeconds, Vector3 offDoor ) => new(
+		(ifp, prefix + still), (ifp, prefix + "Left"), (ifp, prefix + "Right"),
+		(ifp, prefix + on), onSeconds, onDoor, (ifp, prefix + off), offSeconds, offDoor );
+
+	public static readonly Dictionary<string, BikeClips> BikeAnims = new()
+	{
+		["bikes"] = Bike( "bikes", "BIKEs_", "Still", "jumponR", 0.9f, Door( 0.897f, -0.377f, -0.055f ), "getoffRHS", 1.1f, Door( 0.88f, -0.369f, -0.027f ) ),
+		["bikeh"] = Bike( "bikeh", "BIKEh_", "Still", "jumponL", 1.467f, Door( 0.677f, 0.021f, -0.356f ), "getoffRHS", 0.733f, Door( 0.659f, 0f, -0.359f ) ),
+		["bikev"] = Bike( "bikev", "BIKEv_", "Still", "jumponR", 0.667f, Door( 0.655f, -0.124f, -0.107f ), "getoffRHS", 0.667f, Door( 0.659f, -0.119f, -0.079f ) ),
+		["biked"] = Bike( "biked", "BIKEd_", "Still", "jumponR", 0.967f, Door( 0.857f, -0.221f, 0.005f ), "getoffRHS", 1.0f, Door( 0.857f, -0.221f, 0.041f ) ),
+		["bmx"] = Bike( "bmx", "BMX_", "still", "jumponL", 0.9f, Door( 0.855f, 0.107f, -0.07f ), "getoffLHS", 0.733f, Door( 0.85f, 0.109f, -0.062f ) ),
+		["mtb"] = Bike( "mtb", "MTB_", "still", "jumponL", 0.8f, Door( 0.85f, -0.27f, 0.137f ), "getoffLHS", 0.733f, Door( 0.84f, -0.26f, 0.132f ) ),
+		["choppa"] = Bike( "choppa", "CHOPPA_", "Still", "jumponL", 0.7f, Door( 0.855f, 0.107f, -0.041f ), "getoffLHS", 0.733f, Door( 0.85f, 0f, -0.041f ) ),
+	};
+
+	static IEnumerable<(string Ifp, string Anim)> BikeClipList => BikeAnims.Values.SelectMany( b => new[] { b.Still, b.Left, b.Right, b.GetOn, b.GetOff } );
+
+	/// <summary>Astride a bike: how fast it's going (inches a second) and how hard it's steered (-1 right to 1 left).</summary>
+	public const string RideSpeed = "ride_speed", RideLean = "ride_lean";
+
 	public static readonly (string Ifp, string Anim)[] PlayerAnims =
 	[
 		("ped", "JUMP_launch"), ("ped", "JUMP_glide"), ("ped", "JUMP_land"),
@@ -301,7 +334,7 @@ internal sealed class PedGraphLoader( string model, bool player = false ) : Reso
 	/// it sits (in the seat's space: back a little, out to the left, up), so the body is placed there while one plays.
 	/// </summary>
 	public const string CarMove = "car_move", Jacked = "jacked";
-	public static readonly string[] CarMoves = ["none", "getin", "getout", "pullout"];
+	public static readonly string[] CarMoves = ["none", "getin", "getout", "pullout", "geton", "getoff"];
 	public static readonly (string Ifp, string Anim) GetIn = ("ped", "CAR_getin_LHS"), GetOut = ("ped", "CAR_getout_LHS"),
 		PullOut = ("ped", "CAR_pullout_LHS"), JackedAnim = ("ped", "CAR_jackedLHS");
 	public const float GetInSeconds = 1.0f, GetOutSeconds = 1.13f, PullOutSeconds = 2.3f, JackedSeconds = 2.9f;
@@ -311,10 +344,11 @@ internal sealed class PedGraphLoader( string model, bool player = false ) : Reso
 	public static readonly (string Ifp, string Anim)[] CarAnims = [GetIn, GetOut, PullOut, JackedAnim];
 
 	/// <summary>Clips that play once and stop on their last frame.</summary>
-	public static bool PlaysOnce( string anim ) => anim == DeathAnim || CarAnims.Any( c => c.Anim == anim );
+	public static bool PlaysOnce( string anim ) => anim == DeathAnim || CarAnims.Any( c => c.Anim == anim )
+		|| BikeAnims.Values.Any( b => b.GetOn.Anim == anim || b.GetOff.Anim == anim );
 
 	public static IEnumerable<(string Ifp, string Anim)> AllPlayerAnims =>
-		PlayerAnims.Concat( CarAnims ).Concat( SwimAnims ).Concat( RideAnims.Values ).Concat( GunAnims.Values.Select( g => g.Fire ) ).Concat( GunAnims.Values.Where( g => g.Reload is not null ).Select( g => g.Reload.Value ) ).Distinct();
+		PlayerAnims.Concat( CarAnims ).Concat( SwimAnims ).Concat( RideAnims.Values ).Concat( BikeClipList ).Concat( GunAnims.Values.Select( g => g.Fire ) ).Concat( GunAnims.Values.Where( g => g.Reload is not null ).Select( g => g.Reload.Value ) ).Distinct();
 
 	public const string Speed = "speed";
 	public const string Dying = "dying";
@@ -363,6 +397,8 @@ internal sealed class PedGraphLoader( string model, bool player = false ) : Reso
 		var moveY = player ? builder.FloatParameter( MoveY ) : default;
 		var climbing = player ? builder.BoolParameter( Climbing ) : default;
 		var ride = player ? builder.IdParameter( Ride, ["car", .. RideAnims.Keys] ) : default;
+		var rideSpeed = player ? builder.FloatParameter( RideSpeed ) : default;
+		var rideLean = player ? builder.FloatParameter( RideLean ) : default;
 		var armAim = player ? builder.BoolParameter( ArmAim ) : default;
 		var carMove = player ? builder.IdParameter( CarMove, CarMoves ) : default;
 		var aimHand = player ? builder.TargetParameter( AimHand ) : default;
@@ -487,12 +523,24 @@ internal sealed class PedGraphLoader( string model, bool player = false ) : Reso
 		} );
 		var aimed = builder.TwoBoneIK( leaning, "r_hand", aimHand, new GraphBuilder.TwoBoneIKSettings { Enabled = armAim, WorldSpace = true, BlendTime = 0.12f } );
 
+		// Astride a bike: a foot down when stopped, riding when moving, leaning with the bars.
+		GraphBuilder.Node Riding( string style, (string, string) rideClip )
+		{
+			if ( !BikeAnims.TryGetValue( style, out var b ) ) return ClipNode( rideClip, true );
+			return builder.BlendSpace2D( rideLean, rideSpeed )
+				.Add( new Vector2( 0, 0 ), ClipNode( b.Still, true ) )
+				.Add( new Vector2( 0, 100 ), ClipNode( rideClip, true ) )
+				.Add( new Vector2( 100, 100 ), ClipNode( b.Left, true ) )
+				.Add( new Vector2( -100, 100 ), ClipNode( b.Right, true ) );
+		}
 		var sitting = IdSwitch( ride, ClipNode( ("ped", SitAnim), true ), 0.1f,
-			RideAnims.Select( r => (r.Key, ClipNode( r.Value, true )) ).ToArray() );
+			RideAnims.Select( r => (r.Key, Riding( r.Key, r.Value )) ).ToArray() );
 		var carMoves = IdSwitch( carMove, sitting, 0.1f,
 			("getin", Once( GetIn )),
 			("getout", Once( GetOut )),
-			("pullout", Once( PullOut )) );
+			("pullout", Once( PullOut )),
+			("geton", IdSwitch( ride, Once( GetIn ), 0, BikeAnims.Select( b => (b.Key, Once( b.Value.GetOn )) ).ToArray() )),
+			("getoff", IdSwitch( ride, Once( GetOut ), 0, BikeAnims.Select( b => (b.Key, Once( b.Value.GetOff )) ).ToArray() )) );
 		var root = Switch( aimed, 0.2f,
 			(ClipNode( ("ped", DeathAnim), false ), dying),
 			(ClipNode( JackedAnim, false ), jacked),

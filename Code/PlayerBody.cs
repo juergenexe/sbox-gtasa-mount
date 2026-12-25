@@ -201,7 +201,7 @@ public sealed partial class GtaPlayerBody : Component, Component.IDamageable.IEv
 		}
 		else if ( driving && seat.SeatPosition.IsValid() )
 		{
-			body.WorldPosition = seat.SeatPosition.WorldPosition + seat.SeatPosition.WorldRotation.Up * 6;
+			body.WorldPosition = seat.SeatPosition.WorldPosition + seat.SeatPosition.WorldRotation * (Vector3.Up * 6 + RideOffset( seat ));
 			body.WorldRotation = seat.SeatPosition.WorldRotation;
 		}
 		else
@@ -216,8 +216,14 @@ public sealed partial class GtaPlayerBody : Component, Component.IDamageable.IEv
 		{
 			body.Animation.Parameters.Set( PedGraphLoader.Speed, driving ? 0 : velocity.WithZ( 0 ).Length );
 			body.Animation.Parameters.Set( PedGraphLoader.Seated, driving );
-			var ride = driving && seat.GameObject.Root.GetComponent<GtaCraft>() is { RideStyle: { } r } && PedGraphLoader.RideAnims.ContainsKey( r ) ? r : "car";
+			var craft = driving ? seat.GameObject.Root.GetComponent<GtaCraft>() : null;
+			var ride = MovingBikeStyle ?? (craft is { RideStyle: { } r } && PedGraphLoader.RideAnims.ContainsKey( r ) ? r : "car");
 			body.Animation.Parameters.Set( PedGraphLoader.Ride, ride );
+			if ( craft.IsValid() && craft.GetComponent<Rigidbody>() is { } bike )
+			{
+				body.Animation.Parameters.Set( PedGraphLoader.RideSpeed, MathF.Min( MathF.Abs( Vector3.Dot( bike.Velocity, craft.WorldRotation.Forward ) ), 100 ) );
+				body.Animation.Parameters.Set( PedGraphLoader.RideLean, craft.Steer * 100 * Math.Clamp( bike.Velocity.Length / 150, 0, 1 ) );
+			}
 			body.Animation.Parameters.Set( PedGraphLoader.Falling, falling );
 			body.Animation.Parameters.Set( PedGraphLoader.CarMove, carMove );
 			body.Animation.Parameters.Set( PedGraphLoader.Swimming, swimming );
@@ -268,6 +274,23 @@ public sealed partial class GtaPlayerBody : Component, Component.IDamageable.IEv
 		}
 
 		copy.AddComponent<GtaCorpse>().Ped = ped;
+	}
+
+	/// <summary>
+	/// Astride a bike the game's riding clips sit the hips back and up on the saddle, not down at the seat frame the
+	/// way a car's do: without this CJ sat down in the tank with his feet on the road.
+	/// </summary>
+	[ConVar( "gtasa_bike_seat" )] public static string BikeSeatTune { get; set; } = "";
+	static Vector3 RideOffset( BaseChair chair )
+	{
+		if ( chair.GameObject.Root.GetComponent<GtaCraft>() is not { Kind: GtaCraft.Kinds.Bike or GtaCraft.Kinds.Bmx } craft ) return Vector3.Zero;
+		var t = BikeSeatTune.Split( ',' );
+		if ( t.Length == 3 && float.TryParse( t[0], out var x ) && float.TryParse( t[1], out var y ) && float.TryParse( t[2], out var z ) ) return new Vector3( x, y, z );
+		return craft.RideStyle switch
+		{
+			"bikeh" => new Vector3( 4, 0, 0 ), // choppers: low and laid back
+			_ => new Vector3( -4, 0, 11 ),
+		};
 	}
 
 	BaseChair seat;
