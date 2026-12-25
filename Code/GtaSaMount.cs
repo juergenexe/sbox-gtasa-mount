@@ -69,6 +69,21 @@ public sealed class GtaSaMount : BaseGameMount
 		? GxtFile.Parse( _fs.ReadAllBytes( path ).ToArray() )
 		: GxtFile.Parse( Array.Empty<byte>() );
 
+	/// <summary>A railway line from data/Paths (tracks.dat is the main loop): its points in the game's coordinates, w = 1 at a station.</summary>
+	internal List<Vector4> Track( string file )
+	{
+		var points = new List<Vector4>();
+		if ( !_files.TryGetValue( $"data/paths/{file}", out var path ) ) return points;
+		var lines = ReadText( path ).Split( '\n' );
+		static float F( string v ) => float.TryParse( v, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var f ) ? f : 0;
+		foreach ( var raw in lines.Skip( 1 ) )
+		{
+			var t = raw.Split( [' ', '\t', ','], StringSplitOptions.RemoveEmptyEntries );
+			if ( t.Length >= 3 ) points.Add( new Vector4( F( t[0] ), F( t[1] ), F( t[2] ), t.Length > 3 ? F( t[3] ) : 0 ) );
+		}
+		return points;
+	}
+
 	/// <summary>A prop's physics from data/object.dat: what it weighs, how hard a knock tears it loose, what it does.</summary>
 	internal readonly record struct ObjectPhysics( float Mass, float Uproot, int DamageEffect, int Response );
 
