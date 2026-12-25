@@ -58,6 +58,17 @@ public sealed class GtaCarDamage : Component, Component.IDamageable, Component.I
 	{
 		if ( IsProxy || Wrecked ) return;
 
+		// A shot through the window at whoever's driving hits them, not the car (the car's shell is in the way of
+		// the ped's own hitboxes).
+		if ( !damage.Tags.Has( "explosion" ) && GetComponentInChildren<BaseChair>() is { } seat
+			&& seat.GetOccupant<Sandbox.Npcs.BaseNpc>() is { } npc && npc.IsValid()
+			&& npc.GetComponentInChildren<SkinnedModelRenderer>() is { } pedBody
+			&& pedBody.Bounds.Grow( 6 ).Contains( damage.Position ) && damage.Position.z > pedBody.Bounds.Center.z - 6 )
+		{
+			(npc as IDamageable).OnDamage( damage );
+			return;
+		}
+
 		// Bullets chip away (the sandbox's guns hit about half as hard as the game's, so they count double: a
 		// pistol sets a car alight in thirty-odd shots, as it does there); a rocket or grenade wrecks it outright.
 		var blast = damage.Tags.Has( "explosion" ) || damage.Tags.Has( "blast" );
@@ -235,23 +246,37 @@ public sealed class GtaCarDamage : Component, Component.IDamageable, Component.I
 			return;
 		}
 
-		var seat = chair?.SeatPosition;
+		RagdollDriver( GameObject, Vector3.Up * 500 + WorldRotation.Left * Random.Shared.Float( -300, 300 ) );
+	}
+
+	/// <summary>
+	/// The traffic driver sitting at the wheel of <paramref name="car"/> goes limp: out of the seat as a ragdoll,
+	/// moving off at <paramref name="velocity"/>. The car is left to roll to a stop. False if there was nobody.
+	/// </summary>
+	internal static bool RagdollDriver( GameObject car, Vector3 velocity )
+	{
+		var seat = car.GetComponentInChildren<BaseChair>()?.SeatPosition;
 		var driver = seat?.Children.FirstOrDefault( c => c.Name == "driver" );
-		if ( !driver.IsValid() || driver.GetComponent<SkinnedModelRenderer>() is not { } body ) return;
+		if ( !driver.IsValid() || driver.GetComponent<SkinnedModelRenderer>() is not { } body ) return false;
 
 		driver.GetComponent<GtaSittingPose>()?.Destroy();
+		foreach ( var c in driver.Components.GetAll<Collider>().ToList() ) c.Destroy();
+		driver.GetComponent<GtaSeatedDriver>()?.Destroy();
 		driver.SetParent( null, true );
 		body.UseAnimGraph = false;
 
 		var physics = driver.AddComponent<ModelPhysics>();
 		physics.Model = body.Model;
 		physics.Renderer = body;
-		if ( physics.PhysicsGroup is { } group )
-			group.Velocity = Vector3.Up * 500 + WorldRotation.Left * Random.Shared.Float( -300, 300 );
+		if ( physics.PhysicsGroup is { } group ) group.Velocity = velocity;
 
 		driver.Tags.Add( "debris" );
 		_ = RemoveLater( driver, 30 );
 		if ( Networking.IsActive ) driver.NetworkSpawn();
+
+		if ( car.GetComponent<GtaDriver>() is { } ai ) ai.Destroy();
+		if ( car.GetComponent<GtaVehicleAudio>() is { } audio ) audio.AiDriving = false;
+		return true;
 	}
 
 	// ------------------------------------------------------------------ how it looks (everyone)
@@ -394,3 +419,22 @@ public sealed class GtaCarDamage : Component, Component.IDamageable, Component.I
 	}
 }
 
+
+/// <summary>
+/// A traffic driver at the wheel can be shot through the windows: enough hits and they slump out of the seat
+/// as a ragdoll, and the car rolls to a stop.
+/// </summary>
+public sealed class GtaSeatedDriver : Component, Component.IDamageable
+{
+	float health = 60;
+
+	void IDamageable.OnDamage( in DamageInfo damage )
+	{
+		if ( IsProxy ) return;
+		health -= damage.Damage;
+		if ( health > 0 ) return;
+		var car = GameObject.Root;
+		var push = (WorldPosition - damage.Position).WithZ( 0 ).Normal * 150 + Vector3.Up * 60;
+		GtaCarDamage.RagdollDriver( car, push );
+	}
+}

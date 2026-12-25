@@ -526,11 +526,18 @@ public sealed class GtaDriver : Component
 		var model = Model.Load( GtaSaMount.ResourcePath( $"peds/{ped}", ".vmdl" ) );
 		if ( chair?.SeatPosition is not { } seat || model is null || model.IsError ) return;
 
-		var go = new GameObject( seat, true, "driver" ) { LocalPosition = Vector3.Up * 6 };
+		var go = new GameObject( seat, true, "driver" ) { LocalPosition = Vector3.Up * 14 };
 		var renderer = go.AddComponent<SkinnedModelRenderer>();
 		renderer.Model = model;
 		renderer.UseAnimGraph = true;
 		go.AddComponent<GtaSittingPose>().Graph = GtaSaMount.ResourcePath( GtaSaMount.GraphPath( ped ), ".ag" );
+
+		// Head and shoulders, for bullets through the windows.
+		var hitbox = go.AddComponent<CapsuleCollider>();
+		hitbox.Start = Vector3.Up * 20;
+		hitbox.End = Vector3.Up * 38;
+		hitbox.Radius = 9;
+		go.AddComponent<GtaSeatedDriver>();
 	}
 
 	protected override void OnStart()

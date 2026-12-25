@@ -135,7 +135,7 @@ public sealed class GtaPed : BaseNpc
 		{
 			var visual = Renderer.GameObject;
 			if ( seated ) standingOffset = visual.LocalPosition;
-			visual.LocalPosition = seated ? Vector3.Up * 6 : standingOffset;
+			visual.LocalPosition = seated ? Vector3.Up * 14 : standingOffset;
 		}
 
 		foreach ( var collider in GameObject.GetComponentsInChildren<Collider>( true ) )
