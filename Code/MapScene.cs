@@ -417,7 +417,6 @@ internal sealed class MapBuilder( GtaSaMount host, string resourcePath, string r
 		new GameObject( root, true, "police" ).AddComponent<GtaWanted>();
 		new GameObject( root, true, "interiors" ).AddComponent<GtaInteriors>();
 		new GameObject( root, true, "props" ).AddComponent<GtaProps>().Region = region;
-		new GameObject( root, true, "ambience" ).AddComponent<GtaAmbience>();
 		new GameObject( root, true, "trains" ).AddComponent<GtaTrains>();
 
 		var clock = new GameObject( root, true, "time" ) { NetworkMode = NetworkMode.Object };
