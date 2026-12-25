@@ -52,6 +52,15 @@
 
 @code
 {
+	// The installed game copy has no .scss beside it: the styles come along in the code (see embed-styles.py).
+	bool styled;
+	void EnsureStyled()
+	{
+		if ( styled || Panel is null ) return;
+		styled = true;
+		Panel.StyleSheet.Parse( GtaStyles.Shop );
+	}
+
 	/// <summary>The shop's list is up (the pause menu and the HUD keep out of its way).</summary>
 	public static bool IsOpen { get; set; }
 
@@ -82,6 +91,7 @@
 
 	protected override void OnUpdate()
 	{
+		EnsureStyled();
 		GtaShops.KeepFit( LocalPlayer );
 
 		if ( Shop is not { } shop )

@@ -80,6 +80,15 @@
 
 @code
 {
+	// The installed game copy has no .scss beside it: the styles come along in the code (see embed-styles.py).
+	bool styled;
+	void EnsureStyled()
+	{
+		if ( styled || Panel is null ) return;
+		styled = true;
+		Panel.StyleSheet.Parse( GtaStyles.Menu );
+	}
+
 	static readonly string[] Tabs = ["Map", "Player", "Settings"];
 	static readonly (string, float)[] Densities = [("Like the game", 1), ("Busy", 3), ("Packed", 5)];
 
@@ -103,6 +112,7 @@
 
 	protected override void OnUpdate()
 	{
+		EnsureStyled();
 		if ( Input.Keyboard.Pressed( "m" ) ) IsOpen = !IsOpen;
 		if ( IsOpen && Input.Keyboard.Pressed( "escape" ) ) IsOpen = false;
 		SetClass( "open", IsOpen );

@@ -35,6 +35,11 @@ fi
 mapfile -t shaders < <(find "$project" -name 'gtasa*.shader_c' -not -path '*/mounts/*' 2>/dev/null)
 [[ ${#shaders[@]} -gt 0 ]] || echo "Warning: no compiled shader (gtasa.shader_c) found. Models may render with an error material." >&2
 
+# The game copy has no .scss files: the UI's styles must be embedded in the code (embed-styles.py).
+for scss in "$project"/Code/UI/*.razor.scss; do
+	[[ "$scss" -nt "$project/Code/UI/GtaStyles.cs" ]] && echo "Warning: $(basename "$scss") changed since GtaStyles.cs was made: run ./embed-styles.py, let the editor recompile, then install again." >&2
+done
+
 target="$sbox/mounts/GtaSa"
 mkdir -p "$target/Assets/shaders" "$target/Mounts/gtasa"
 cp -f "$dll" "$target/"
