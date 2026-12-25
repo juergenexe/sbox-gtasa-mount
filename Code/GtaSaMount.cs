@@ -606,7 +606,7 @@ public sealed class GtaSaMount : BaseGameMount
 		clips.AddRange( PedGraphLoader.AllPlayerAnims );
 		foreach ( var (ifp, anim) in clips )
 		{
-			var loop = anim != PedGraphLoader.DeathAnim;
+			var loop = !PedGraphLoader.PlaysOnce( anim );
 			add( ResourceType.AnimationClip, ClipPath( model, ifp, anim ), new PedClipLoader( model, ifp, anim, loop ) );
 		}
 

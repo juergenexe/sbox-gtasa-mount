@@ -185,14 +185,21 @@ public sealed partial class GtaPlayerBody : Component, Component.IDamageable.IEv
 			sinceSeatCheck = 0;
 			seat = Scene.GetAllComponents<BaseChair>().FirstOrDefault( c => c.GetOccupant() == Controller );
 		}
+		// The seat we're parented to, at once: the get-in clip has to start the frame we sit.
+		if ( Controller.GameObject.Parent?.Components.GetInAncestorsOrSelf<BaseChair>() is { } holder && holder.GetOccupant() == Controller ) seat = holder;
 		var driving = seat.IsValid() && seat.GetOccupant() == Controller;
+		UpdateCarMove( driving ? seat : null );
 		var swimming = !driving && Controller.IsSwimming;
 		var underwater = swimming && GtaWater.SurfaceAt( Scene, WorldPosition ) is { } surface && WorldPosition.z < surface - FloatDepth * GtaConvert.Scale - 30;
 		var airborne = !driving && !swimming && !Climbing && !Controller.IsOnGround;
 		var falling = airborne && sinceGrounded > 0.9f && velocity.z < -300;
 		UpdateJump( airborne );
 
-		if ( driving && seat.SeatPosition.IsValid() )
+		if ( CarMovePlacement() is { } placed )
+		{
+			body.WorldTransform = placed;
+		}
+		else if ( driving && seat.SeatPosition.IsValid() )
 		{
 			body.WorldPosition = seat.SeatPosition.WorldPosition + seat.SeatPosition.WorldRotation.Up * 6;
 			body.WorldRotation = seat.SeatPosition.WorldRotation;
@@ -212,6 +219,7 @@ public sealed partial class GtaPlayerBody : Component, Component.IDamageable.IEv
 			var ride = driving && seat.GameObject.Root.GetComponent<GtaCraft>() is { RideStyle: { } r } && PedGraphLoader.RideAnims.ContainsKey( r ) ? r : "car";
 			body.Animation.Parameters.Set( PedGraphLoader.Ride, ride );
 			body.Animation.Parameters.Set( PedGraphLoader.Falling, falling );
+			body.Animation.Parameters.Set( PedGraphLoader.CarMove, carMove );
 			body.Animation.Parameters.Set( PedGraphLoader.Swimming, swimming );
 			body.Animation.Parameters.Set( PedGraphLoader.Underwater, underwater );
 			SetMotionParameters( driving || swimming );

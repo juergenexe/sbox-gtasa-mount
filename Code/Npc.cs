@@ -68,6 +68,7 @@ public sealed class GtaPed : BaseNpc
 			SetSeated( IsSeated );
 			standUp = !IsSeated;
 		}
+		if ( !IsProxy && jackedFrom is not null && BeingDraggedOut() ) return;
 		if ( standUp && !IsProxy ) StandUp();
 
 		if ( !Renderer.IsValid() || !Renderer.Animation.IsValid ) return;
@@ -77,6 +78,7 @@ public sealed class GtaPed : BaseNpc
 		shownSpeed = speed >= shownSpeed ? speed : MathX.Approach( shownSpeed, speed, 450 * Time.Delta );
 		Renderer.Animation.Parameters.Set( PedGraphLoader.Speed, shownSpeed );
 		Renderer.Animation.Parameters.Set( PedGraphLoader.Seated, Seated );
+		Renderer.Animation.Parameters.Set( PedGraphLoader.Jacked, BeingJacked );
 	}
 
 	float shownSpeed;
@@ -141,6 +143,49 @@ public sealed class GtaPed : BaseNpc
 		foreach ( var collider in GameObject.GetComponentsInChildren<Collider>( true ) )
 			collider.Enabled = !seated;
 		if ( GetComponent<Rigidbody>( true ) is { } body ) body.Enabled = !seated;
+	}
+
+	Transform? jackedFrom;
+	GameObject jackedBy;
+	TimeUntil jackedEnds;
+	[Sync( SyncFlags.FromHost )] bool BeingJacked { get; set; }
+
+	/// <summary>
+	/// The game's carjack from the victim's side: hauled out of the driver's door (standing at <paramref name="door"/>,
+	/// the body's origin), thrown down on the road, then up and running.
+	/// </summary>
+	public void DraggedOut( BaseChair chair, Transform door, GameObject by )
+	{
+		jackedFrom = door;
+		jackedBy = by;
+		jackedEnds = PedGraphLoader.JackedSeconds;
+		BeingJacked = true;
+		ExitSeat( door.Position );
+		Say( PainSounds );
+	}
+
+	/// <summary>While the jacked clip plays: held at the door, out of the way of physics. False once it's over.</summary>
+	bool BeingDraggedOut()
+	{
+		var door = jackedFrom.Value;
+		var lift = Renderer.IsValid() ? Renderer.GameObject.LocalPosition.z : 0;
+		if ( !jackedEnds )
+		{
+			WorldPosition = door.Position - Vector3.Up * lift;
+			WorldRotation = door.Rotation;
+			foreach ( var collider in GameObject.GetComponentsInChildren<Collider>( true ) ) collider.Enabled = false;
+			if ( GetComponent<Rigidbody>( true ) is { } body ) body.Enabled = false;
+			return true;
+		}
+
+		// Down on the road where the clip left them, and off.
+		WorldPosition = door.Position + door.Rotation * PedGraphLoader.JackedLanding - Vector3.Up * lift;
+		jackedFrom = null;
+		BeingJacked = false;
+		SetSeated( false );
+		standUp = true;
+		if ( jackedBy.IsValid() ) Jacked( jackedBy );
+		return false;
 	}
 
 	/// <summary>Pulled out of their car: shout, and get away from whoever did it.</summary>

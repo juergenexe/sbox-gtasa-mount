@@ -928,23 +928,37 @@ public sealed class GtaCarjack : Component
 	}
 
 	[Rpc.Host]
-	async void Jack( GameObject player )
+	public async void Jack( GameObject player )
 	{
 		var chair = GetComponentInChildren<BaseChair>();
 		var npc = chair?.GetOccupant<Sandbox.Npcs.BaseNpc>();
 		var controller = player?.GetComponent<PlayerController>();
 		if ( !npc.IsValid() || !controller.IsValid() ) return;
 
-		// Out of the door on the player's side, and down on the road.
-		var exit = chair.ExitPoints?.Where( e => e.IsValid() ).OrderBy( e => e.WorldPosition.Distance( player.WorldPosition ) ).FirstOrDefault();
-		npc.ExitSeat( exit?.WorldPosition );
-		GtaPed.Solid( npc.GameObject );
-		var away = ((exit?.WorldPosition ?? npc.WorldPosition) - WorldPosition).WithZ( 0 ).Normal;
-		npc.Launch( away * 250 + Vector3.Up * 120 );
-		if ( npc is GtaPed ped ) ped.Jacked( player );
 		if ( GetComponent<GtaVehicleAudio>() is { } audio ) audio.AiDriving = false;
+		var body = Scene.GetAllComponents<GtaPlayerBody>().FirstOrDefault( b => b.Controller == controller );
 
-		await Task.DelaySeconds( 0.5f );
+		if ( npc is GtaPed ped && body.IsValid() && chair.SeatPosition.IsValid() )
+		{
+			// The game's carjack: the player opens the driver's door and hauls them out onto the road, then gets in.
+			var door = GtaPlayerBody.DoorOf( chair );
+			body.PullOut( chair );
+			ped.DraggedOut( chair, door.WithPosition( door.Position + Vector3.Up * 8 ), player );
+			if ( GetComponent<Rigidbody>() is { } car ) car.Velocity = car.Velocity.WithX( 0 ).WithY( 0 );
+			await Task.DelaySeconds( PedGraphLoader.PullOutSeconds );
+		}
+		else
+		{
+			// Out of the door on the player's side, and down on the road.
+			var exit = chair.ExitPoints?.Where( e => e.IsValid() ).OrderBy( e => e.WorldPosition.Distance( player.WorldPosition ) ).FirstOrDefault();
+			npc.ExitSeat( exit?.WorldPosition );
+			GtaPed.Solid( npc.GameObject );
+			var away = ((exit?.WorldPosition ?? npc.WorldPosition) - WorldPosition).WithZ( 0 ).Normal;
+			npc.Launch( away * 250 + Vector3.Up * 120 );
+			if ( npc is GtaPed other ) other.Jacked( player );
+			await Task.DelaySeconds( 0.5f );
+		}
+
 		if ( chair.IsValid() && controller.IsValid() && !chair.IsOccupied ) chair.Sit( controller );
 	}
 }

@@ -295,8 +295,26 @@ internal sealed class PedGraphLoader( string model, bool player = false ) : Reso
 		("ped", "Gun_stand"), ("ped", "GunMove_FWD"), ("ped", "GunMove_BWD"), ("ped", "GunMove_L"), ("ped", "GunMove_R"),
 	];
 
+	/// <summary>
+	/// Getting in and out of a car by the driver's door, pulling a driver out, and being pulled out: the game's own
+	/// clips. Each starts or ends with the ped standing at the door, which is <see cref="DoorFromSeat"/> from where
+	/// it sits (in the seat's space: back a little, out to the left, up), so the body is placed there while one plays.
+	/// </summary>
+	public const string CarMove = "car_move", Jacked = "jacked";
+	public static readonly string[] CarMoves = ["none", "getin", "getout", "pullout"];
+	public static readonly (string Ifp, string Anim) GetIn = ("ped", "CAR_getin_LHS"), GetOut = ("ped", "CAR_getout_LHS"),
+		PullOut = ("ped", "CAR_pullout_LHS"), JackedAnim = ("ped", "CAR_jackedLHS");
+	public const float GetInSeconds = 1.0f, GetOutSeconds = 1.13f, PullOutSeconds = 2.3f, JackedSeconds = 2.9f;
+	public static readonly Vector3 DoorFromSeat = new( -19.3f, 37.4f, 13.8f );
+	/// <summary>Where a jacked ped ends up lying, from the door (its clip carries it out onto the road).</summary>
+	public static readonly Vector3 JackedLanding = new( -31.9f, 88.6f, 0 );
+	public static readonly (string Ifp, string Anim)[] CarAnims = [GetIn, GetOut, PullOut, JackedAnim];
+
+	/// <summary>Clips that play once and stop on their last frame.</summary>
+	public static bool PlaysOnce( string anim ) => anim == DeathAnim || CarAnims.Any( c => c.Anim == anim );
+
 	public static IEnumerable<(string Ifp, string Anim)> AllPlayerAnims =>
-		PlayerAnims.Concat( SwimAnims ).Concat( RideAnims.Values ).Concat( GunAnims.Values.Select( g => g.Fire ) ).Concat( GunAnims.Values.Where( g => g.Reload is not null ).Select( g => g.Reload.Value ) ).Distinct();
+		PlayerAnims.Concat( CarAnims ).Concat( SwimAnims ).Concat( RideAnims.Values ).Concat( GunAnims.Values.Select( g => g.Fire ) ).Concat( GunAnims.Values.Where( g => g.Reload is not null ).Select( g => g.Reload.Value ) ).Distinct();
 
 	public const string Speed = "speed";
 	public const string Dying = "dying";
@@ -330,6 +348,7 @@ internal sealed class PedGraphLoader( string model, bool player = false ) : Reso
 		var dying = builder.BoolParameter( Dying );
 		var seated = builder.BoolParameter( Seated );
 		var falling = builder.BoolParameter( Falling );
+		var jacked = builder.BoolParameter( Jacked );
 		// Every parameter goes in before the first node, or the builder refuses the whole graph (and CJ had none).
 		var swimming = player ? builder.BoolParameter( Swimming ) : default;
 		var underwater = player ? builder.BoolParameter( Underwater ) : default;
@@ -345,6 +364,7 @@ internal sealed class PedGraphLoader( string model, bool player = false ) : Reso
 		var climbing = player ? builder.BoolParameter( Climbing ) : default;
 		var ride = player ? builder.IdParameter( Ride, ["car", .. RideAnims.Keys] ) : default;
 		var armAim = player ? builder.BoolParameter( ArmAim ) : default;
+		var carMove = player ? builder.IdParameter( CarMove, CarMoves ) : default;
 		var aimHand = player ? builder.TargetParameter( AimHand ) : default;
 		var aimPitch = player ? builder.FloatParameter( AimPitch ) : default;
 		var aimLean = player ? builder.FloatParameter( AimLean ) : default;
@@ -395,6 +415,7 @@ internal sealed class PedGraphLoader( string model, bool player = false ) : Reso
 		{
 			return builder.Create( Switch( locomotion, 0.2f,
 				(ClipNode( ("ped", DeathAnim), false ), dying),
+				(ClipNode( JackedAnim, false ), jacked),
 				(ClipNode( ("ped", SitAnim), true ), seated),
 				(ClipNode( ("ped", FallAnim), true ), falling) ), Path );
 		}
@@ -468,8 +489,14 @@ internal sealed class PedGraphLoader( string model, bool player = false ) : Reso
 
 		var sitting = IdSwitch( ride, ClipNode( ("ped", SitAnim), true ), 0.1f,
 			RideAnims.Select( r => (r.Key, ClipNode( r.Value, true )) ).ToArray() );
+		var carMoves = IdSwitch( carMove, sitting, 0.1f,
+			("getin", Once( GetIn )),
+			("getout", Once( GetOut )),
+			("pullout", Once( PullOut )) );
 		var root = Switch( aimed, 0.2f,
 			(ClipNode( ("ped", DeathAnim), false ), dying),
+			(ClipNode( JackedAnim, false ), jacked),
+			(carMoves, builder.Not( builder.IdCompare( carMove, "none", true ) )),
 			(sitting, seated),
 			(swim, swimming),
 			(climbs, climbing) );
