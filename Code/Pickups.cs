@@ -167,6 +167,17 @@ public sealed class GtaPickups : Component
 		if ( sound.IsValid() ) sound.Position = at;
 	}
 
+	/// <summary>Hand a weapon prefab to a player, as walking over its pickup would. False if they have no inventory.</summary>
+	public static bool Give( PlayerController controller, string prefab )
+	{
+		var inventory = controller.GameObject.Components.GetAll().FirstOrDefault( c => c.GetType().Name == "PlayerInventory" );
+		var pickup = inventory is null ? null : Game.TypeLibrary.GetType( inventory.GetType() )?.Methods
+			.FirstOrDefault( m => m.Name == "Pickup" && m.Parameters.Length == 2 && m.Parameters[0].ParameterType == typeof( string ) );
+		if ( pickup is null ) return false;
+		_ = GiveWeapon( pickup, inventory, prefab );
+		return true;
+	}
+
 	static async Task GiveWeapon( MethodDescription pickup, Component inventory, string prefab )
 	{
 		// Load it first: the mount builds its prefabs on first use.

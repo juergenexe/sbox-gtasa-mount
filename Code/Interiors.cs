@@ -15,6 +15,12 @@ public sealed class GtaInteriors : Component
 	/// <summary>The interior the local player is in (the game's number), or 0 out in the streets.</summary>
 	public static int Current { get; private set; }
 
+	/// <summary>The name of the door the local player came in by (the game's, such as FDBURG or AMMUN1), or null outside.</summary>
+	public static string Place { get; private set; }
+
+	/// <summary>Where that door is out in the street, for a safehouse to put you back at.</summary>
+	public static (Vector3 Position, float Yaw)? Doorstep { get; private set; }
+
 	GtaSaMount mount;
 	List<EnexFile.Marker> markers = new();
 	readonly List<GameObject> arrows = new();
@@ -27,6 +33,8 @@ public sealed class GtaInteriors : Component
 	protected override void OnStart()
 	{
 		Current = 0;
+		Place = null;
+		Doorstep = null;
 		mount = Sandbox.Mounting.Directory.Get( GtaSaMount.MountIdent ) as GtaSaMount;
 		if ( mount is null ) return;
 
@@ -69,6 +77,7 @@ public sealed class GtaInteriors : Component
 	protected override void OnDestroy()
 	{
 		Current = 0;
+		Place = null;
 		GtaHud.Blips.RemoveAll( b => b.Icon is not null && Icons.Any( i => i.Icon == b.Icon ) );
 		built?.Destroy();
 	}
@@ -167,6 +176,29 @@ public sealed class GtaInteriors : Component
 		Show( target.Interior );
 		Move( player, target );
 		if ( target.Interior == 0 ) cameFrom = null;
+		Place = target.Interior == 0 ? null : target.Name.ToUpperInvariant();
+		var street = target.Interior == 0 ? (EnexFile.Marker?)null : cameFrom ?? markers.FirstOrDefault( o => o.Name == target.Name && o.Interior == 0 );
+		Doorstep = street is { } d && d.Name is not null ? (GtaConvert.Position( d.Out ), d.OutAngle) : null;
+	}
+
+	/// <summary>Straight inside the nearest of the game's places whose door name starts with this (AMMUN, FDBURG, GYM...).</summary>
+	[ConCmd( "gtasa_goto", Help = "Go inside the nearest place whose door name starts with this, e.g. gtasa_goto ammun, or gtasa_goto out" )]
+	public static void GoTo( string name )
+	{
+		var self = Game.ActiveScene?.GetAllComponents<GtaInteriors>().FirstOrDefault();
+		var player = Game.ActiveScene?.GetAllComponents<PlayerController>().FirstOrDefault( p => !p.IsProxy );
+		if ( self is null || !player.IsValid() ) return;
+
+		if ( name.Equals( "out", StringComparison.OrdinalIgnoreCase ) )
+		{
+			var exit = self.markers.FirstOrDefault( m => m.Interior == Current && m.Name.ToUpperInvariant() == Place );
+			if ( exit.Name is not null ) self.Use( exit, player );
+			return;
+		}
+
+		var door = self.markers.Where( m => m.Interior == 0 && m.Name.StartsWith( name, StringComparison.OrdinalIgnoreCase ) )
+			.OrderBy( m => GtaConvert.Position( m.Position ).Distance( player.WorldPosition ) ).FirstOrDefault();
+		if ( door.Name is not null ) self.Use( door, player );
 	}
 
 	/// <summary>Build the interior about to be entered, and pull down the one being left.</summary>

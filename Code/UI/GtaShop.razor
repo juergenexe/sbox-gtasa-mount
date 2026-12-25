@@ -1,0 +1,114 @@
+@using Sandbox;
+@using Sandbox.UI;
+@namespace GtaSa
+@inherits PanelComponent
+
+@*
+	The counter of whatever business you're standing in: press E to see what it sells, click (or press its
+	number) to buy. Our own design, in the same glass-and-gold look as the pause menu.
+*@
+
+<root class="@(Open ? "open" : "") @(Shop is not null && !Open ? "hint" : "")">
+	@if ( Shop is { } shop )
+	{
+		<div class="prompt">
+			<label class="key">E</label>
+			<label class="verb">@shop.Verb</label>
+			<label class="where">@shop.Title</label>
+		</div>
+
+		<div class="card">
+			<div class="head">
+				<label class="title">@shop.Title</label>
+				<div class="spacer"></div>
+				<label class="money">@MoneyText</label>
+			</div>
+
+			<div class="items">
+				@for ( var i = 0; i < shop.Items.Length; i++ )
+				{
+					var item = shop.Items[i];
+					var index = i;
+					<div class="item @(GtaHud.Money < item.Price ? "dear" : "")" onclick=@(() => Choose( index ))>
+						<label class="num">@(i < 9 ? (i + 1).ToString() : "")</label>
+						<div class="words">
+							<label class="name">@item.Title</label>
+							<label class="detail">@item.Detail</label>
+						</div>
+						<label class="price">@(item.Price == 0 ? "Free" : $"${item.Price:N0}")</label>
+					</div>
+				}
+			</div>
+
+			<div class="foot">
+				<label class="note">@Note</label>
+				<div class="spacer"></div>
+				<label class="key">E</label>
+				<label>Leave</label>
+			</div>
+		</div>
+	}
+</root>
+
+@code
+{
+	/// <summary>The shop's list is up (the pause menu and the HUD keep out of its way).</summary>
+	public static bool IsOpen { get; set; }
+
+	bool Open
+	{
+		get => IsOpen;
+		set => IsOpen = value;
+	}
+
+	GtaShops.Shop Shop => GtaMenu.IsOpen ? null : GtaShops.Here;
+
+	string Note = "";
+	TimeSince sinceNote;
+
+	static string MoneyText => GtaHud.Money < 0 ? $"-${-GtaHud.Money:N0}" : $"${GtaHud.Money:N0}";
+
+	static PlayerController LocalPlayer => Game.ActiveScene?.GetAllComponents<PlayerController>().FirstOrDefault( p => !p.IsProxy );
+
+	void Choose( int index )
+	{
+		if ( Shop is not { } shop || index >= shop.Items.Length ) return;
+		var item = shop.Items[index];
+		var why = GtaShops.Buy( item, LocalPlayer );
+		Note = why ?? (item.Price > 0 ? $"{item.Title}: -${item.Price:N0}" : item.Title);
+		sinceNote = 0;
+		GtaShops.Chime( why is null );
+	}
+
+	protected override void OnUpdate()
+	{
+		GtaShops.KeepFit( LocalPlayer );
+
+		if ( Shop is not { } shop )
+		{
+			Open = false;
+		}
+		else
+		{
+			if ( Input.Pressed( "use" ) ) { Open = !Open; Note = ""; }
+			if ( Open && Input.Keyboard.Pressed( "escape" ) ) Open = false;
+			if ( Open )
+			{
+				for ( var i = 0; i < Math.Min( 9, shop.Items.Length ); i++ )
+					if ( Input.Keyboard.Pressed( (i + 1).ToString() ) ) Choose( i );
+				// Buying, not fighting or walking off.
+				Input.Clear( "attack1" );
+				Input.Clear( "attack2" );
+				foreach ( var slot in Enumerable.Range( 0, 10 ) ) Input.Clear( $"Slot{slot}" );
+			}
+		}
+
+		if ( sinceNote > 3 ) Note = "";
+		SetClass( "open", Open );
+		SetClass( "hint", Shop is not null && !Open );
+	}
+
+	protected override void OnDisabled() => Open = false;
+
+	protected override int BuildHash() => System.HashCode.Combine( Shop, Open, GtaHud.Money, Note );
+}
