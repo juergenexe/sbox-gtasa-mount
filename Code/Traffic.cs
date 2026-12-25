@@ -613,6 +613,8 @@ public sealed class GtaDriver : Component
 			if ( turn < 0.85f && toTarget.Length < 25 * GtaConvert.Scale ) wanted = MathF.Min( wanted, CornerSpeed * GtaConvert.Scale );
 		}
 
+		if ( JunctionLimit( toTarget.Length ) is { } yieldSpeed ) wanted = MathF.Min( wanted, yieldSpeed );
+
 		// Something ahead: ease off, stop short of it, and lean on the horn if it won't move.
 		var ahead = Obstacle( MathF.Max( speed * 1.4f, 6 * GtaConvert.Scale ) );
 		if ( ahead is { } distance )
@@ -669,6 +671,8 @@ public sealed class GtaDriver : Component
 			var turn = Vector3.Dot( segment, LanePoint( to, next, lane ).Forward );
 			if ( turn < 0.85f && toTarget.Length < (chasing ? 40 : 30) * GtaConvert.Scale ) wanted = MathF.Min( wanted, (chasing ? 9 : CornerSpeed) * GtaConvert.Scale );
 		}
+
+		if ( !chasing && JunctionLimit( toTarget.Length ) is { } yieldSpeed ) wanted = MathF.Min( wanted, yieldSpeed );
 
 		var ahead = Obstacle( MathF.Max( MathF.Abs( forwardSpeed ) * 1.6f, 8 * GtaConvert.Scale ) );
 		if ( ahead is { } distance )
@@ -807,6 +811,36 @@ public sealed class GtaDriver : Component
 		lane = Math.Clamp( lane, 0, Math.Max( next.Lanes, 1 ) - 1 );
 	}
 
+	TimeSince waitingAtJunction;
+
+	/// <summary>
+	/// Taking turns at junctions: coming up to one, a car waits short of it while another car is already in it, or
+	/// is nearer to it and heading in. After a few seconds' wait it goes anyway, so nobody sits there forever.
+	/// Returns the most speed that leaves room to stop, or null when it's clear.
+	/// </summary>
+	float? JunctionLimit( float toNode )
+	{
+		if ( to is null || to.Links.Count <= 2 || toNode > 22 * GtaConvert.Scale ) { waitingAtJunction = 0; return null; }
+		var centre = GtaPopulation.ToWorld( to.Position );
+		var mine = WorldPosition.WithZ( 0 ).Distance( centre.WithZ( 0 ) );
+		if ( mine < 9 * GtaConvert.Scale || waitingAtJunction > 4 ) return null; // in it already, or waited long enough
+
+		foreach ( var other in Scene.GetAllComponents<GtaDriver>() )
+		{
+			if ( other == this || other.Abandoned || !other.body.IsValid() ) continue;
+			var theirs = other.WorldPosition.WithZ( 0 ).Distance( centre.WithZ( 0 ) );
+			if ( theirs > 22 * GtaConvert.Scale ) continue;
+			var moving = other.body.Velocity.Length > 2 * GtaConvert.Scale;
+			var inside = theirs < 9 * GtaConvert.Scale && moving;
+			var aheadOfMe = other.to == to && theirs < mine && Vector3.Dot( other.WorldRotation.Forward, WorldRotation.Forward ) < 0.7f;
+			// Someone in the same lane in front isn't crossing: the following check handles them.
+			if ( !inside && !aheadOfMe ) continue;
+			return MathF.Max( 0, mine - 12 * GtaConvert.Scale ) * 1.0f;
+		}
+		waitingAtJunction = 0;
+		return null;
+	}
+
 	/// <summary>Distance to whatever is in front of the car within <paramref name="range"/>, or null.</summary>
 	float? Obstacle( float range )
 	{
@@ -818,6 +852,20 @@ public sealed class GtaDriver : Component
 			.IgnoreGameObjectHierarchy( GameObject ).WithAnyTags( "removable", "npc" ).Run();
 		float? nearest = tr.Hit ? tr.Distance : null;
 		blockedByPlayer = false;
+
+		// Other cars in a widening cone ahead: the ray misses a car round a gentle bend or half in the lane.
+		var myHalf = MathF.Max( bounds.Size.y * 0.5f, 40 );
+		foreach ( var car in Scene.GetAllComponents<GtaCarDamage>() )
+		{
+			if ( car.GameObject == GameObject ) continue;
+			var offset = car.WorldPosition - nose;
+			var along = Vector3.Dot( offset, forward );
+			if ( along < -60 || along > range ) continue;
+			var lateral = MathF.Abs( Vector3.Dot( offset, WorldRotation.Right ) );
+			if ( lateral > myHalf + 60 + along * 0.12f || MathF.Abs( offset.z ) > 200 ) continue;
+			var d = MathF.Max( along - 90, 0 ); // to its near end, roughly
+			if ( nearest is null || d < nearest ) nearest = d;
+		}
 
 		// Players have no collider to trace against (the controller moves without one), so look for them directly.
 		var halfWidth = MathF.Max( bounds.Size.y * 0.5f, 40 ) + 20;
